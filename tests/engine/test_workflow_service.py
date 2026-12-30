@@ -149,7 +149,6 @@ async def test_api_returns_503_without_configured_runtime():
         transport=ASGITransport(app=create_app()),
         base_url="http://test",
         headers={"Authorization": f"Bearer {TEST_API_KEY}"},
-        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
     ) as client:
         response = await client.post(
             "/workflows/runs",
