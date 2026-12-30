@@ -8,6 +8,7 @@ from engine.tools.executor import (
     ToolApprovalDenied,
     ToolExecutor,
     ToolInvocationRecoveryError,
+    tool_contract_fingerprint,
 )
 from engine.tools.permissions import ToolPermissions
 from engine.tools.registry import ToolRegistry
@@ -180,6 +181,15 @@ class LLMRunner:
                         raise ToolTranscriptRecoveryError(
                             "Saved tool call does not match its durable invocation identity."
                         )
+                    saved_contract = invocation.get("tool_contract_fingerprint")
+                    if saved_contract is None and invocation["status"] != "succeeded":
+                        raise ToolTranscriptRecoveryError(
+                            "Legacy tool invocation has no contract fingerprint and cannot be replayed safely."
+                        )
+                    if saved_contract is not None and saved_contract != tool_contract_fingerprint(tool):
+                        raise ToolTranscriptRecoveryError(
+                            "Registered tool contract differs from the contract used for the saved invocation."
+                        )
                     if tool.requires_approval:
                         approval_id = invocation.get("approval_id")
                         approval = repository.get_approval(approval_id) if approval_id else None
@@ -326,16 +336,21 @@ class LLMRunner:
                             raise ToolTranscriptRecoveryError(
                                 "Saved transcript contains a tool result without a durable invocation."
                             )
+                        tool = next(item for item in available if item.name == tool_name)
+                        saved_contract = invocation.get("tool_contract_fingerprint")
                         if (
                             invocation["tool_name"] != tool_name
                             or invocation["arguments_fingerprint"]
                             != self._arguments_fingerprint(arguments)
                             or invocation["status"] != "succeeded"
+                            or (
+                                saved_contract is not None
+                                and saved_contract != tool_contract_fingerprint(tool)
+                            )
                         ):
                             raise ToolTranscriptRecoveryError(
                                 "Saved tool result does not match a succeeded durable invocation."
                             )
-                        tool = next(item for item in available if item.name == tool_name)
                         if tool.requires_approval:
                             approval = repository.get_approval(
                                 invocation.get("approval_id")
