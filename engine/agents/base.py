@@ -16,7 +16,7 @@ class Agent:
         if isinstance(self.max_retries, bool) or not isinstance(self.max_retries, int) or self.max_retries < 0:
             raise ValueError("Agent max_retries must be a non-negative integer.")
         if self.timeout_seconds is not None and self.timeout_seconds <= 0:
-            raise WorkflowValidationError("Agent timeout_seconds must be greater than zero.")
+            raise ValueError("Agent timeout_seconds must be greater than zero.")
 
 
 @dataclass(slots=True)
