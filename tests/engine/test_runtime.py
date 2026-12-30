@@ -24,6 +24,7 @@ def test_runtime_can_configure_local_openai_compatible_server():
     service = create_default_workflow_service({
         "AGENT_PLATFORM_MODEL": "qwen2.5:7b",
         "AGENT_PLATFORM_BASE_URL": "http://localhost:11434/v1",
+        "AGENT_PLATFORM_DATABASE_URL": "sqlite:///:memory:",
     })
     assert service is not None
     assert service.runner.default_model == "qwen2.5:7b"
@@ -60,6 +61,7 @@ async def test_llm_runner_calls_openai_compatible_endpoint():
         "AGENT_PLATFORM_MODEL": "test-model",
         "AGENT_PLATFORM_BASE_URL": "http://model.test/v1",
         "AGENT_PLATFORM_API_KEY": "test-key",
+        "AGENT_PLATFORM_DATABASE_URL": "sqlite:///:memory:",
     })
     assert service is not None
     service.runner.provider = provider
@@ -112,6 +114,7 @@ def test_runtime_configures_global_agent_concurrency_limit():
         "AGENT_PLATFORM_MODEL": "local-model",
         "AGENT_PLATFORM_BASE_URL": "http://localhost:1234/v1",
         "AGENT_PLATFORM_MAX_CONCURRENT_AGENTS": "7",
+        "AGENT_PLATFORM_DATABASE_URL": "sqlite:///:memory:",
     })
     assert service is not None
     assert service.max_concurrent_agents == 7
