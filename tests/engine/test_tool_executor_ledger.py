@@ -297,3 +297,74 @@ async def test_idempotent_tool_refuses_retry_after_retention_window(tmp_path):
 
     assert called is False
     assert repository.get_tool_invocation(prepared["invocation_id"])["status"] == "running"
+
+
+@pytest.mark.asyncio
+async def test_approved_tool_invocation_is_linked_to_exact_approval_identity(tmp_path):
+    import asyncio
+
+    from engine.tools.approvals import ApprovalManager
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'approval-link.db'}")
+    manager = ApprovalManager(repository)
+    arguments = {"document_id": "doc-approval"}
+    fingerprint = arguments_fingerprint(arguments)
+
+    async def approval_handler(agent_id, tool_name, supplied_arguments, call_index):
+        waiting = asyncio.create_task(
+            manager.request(
+                "execution-approved",
+                agent_id,
+                tool_name,
+                supplied_arguments,
+                call_index=call_index,
+            )
+        )
+        for _ in range(100):
+            requests = manager.list_for_execution("execution-approved")
+            if requests:
+                break
+            await asyncio.sleep(0)
+        assert len(requests) == 1
+        manager.decide(requests[0].approval_id, True, decided_by="reviewer-1")
+        assert await waiting is True
+        return requests[0].approval_id
+
+    registry = ToolRegistry()
+    registry.register(
+        Tool(
+            "publish",
+            "Publish a document.",
+            lambda document_id: {"published": document_id},
+            requires_approval=True,
+        )
+    )
+    executor = ToolExecutor(registry, ToolPermissions(frozenset({"publish"})))
+    result = await executor.execute(
+        agent_id="publisher",
+        call=ToolCall("publish", arguments),
+        approval_handler=approval_handler,
+        invocation_repository=repository,
+        execution_id="execution-approved",
+        call_index=4,
+    )
+
+    invocation = repository.list_tool_invocations("execution-approved", "publisher")[0]
+    approval = manager.get(invocation["approval_id"])
+    assert result.output == {"published": "doc-approval"}
+    assert approval is not None
+    assert approval.status == "approved"
+    assert approval.call_index == 4
+    assert approval.arguments_fingerprint == fingerprint
+    assert invocation["approval_id"] == approval.approval_id
+
+    with pytest.raises(ValueError, match="does not authorize this exact tool invocation"):
+        repository.prepare_tool_invocation(
+            "execution-approved",
+            "publisher",
+            5,
+            "publish",
+            arguments_fingerprint({"document_id": "different"}),
+            approval_id=approval.approval_id,
+        )
+    repository.engine.dispose()

@@ -26,12 +26,13 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
         assert {
             "invocation_id", "execution_id", "agent_id", "call_index", "tool_name",
             "arguments_fingerprint", "status", "idempotency_key", "output_json",
-            "error", "created_at", "started_at", "finished_at",
+            "error", "created_at", "started_at", "finished_at", "approval_id",
         }.issubset(invocation_columns)
         invocation_indexes = {item["name"] for item in inspector.get_indexes("workflow_tool_invocations")}
         assert {
             "ix_workflow_tool_invocations_execution_id",
             "ix_workflow_tool_invocations_status",
+            "ix_workflow_tool_invocations_approval_id",
         }.issubset(invocation_indexes)
         transcript_columns = {item["name"] for item in inspector.get_columns("workflow_agent_transcripts")}
         assert {
@@ -97,6 +98,8 @@ def test_approval_migration_adds_expected_columns(tmp_path):
             "created_at",
             "resolved_at",
             "decided_by",
+            "call_index",
+            "arguments_fingerprint",
         }.issubset(columns)
         assert {"ix_tool_approvals_execution_id", "ix_tool_approvals_status"}.issubset(
             {item["name"] for item in inspector.get_indexes("tool_approvals")}

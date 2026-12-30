@@ -71,12 +71,23 @@ class ToolExecutor:
                 raise ToolApprovalDenied(
                     f"Tool {call.tool_name!r} requires approval, but no approval handler is configured."
                 )
-            approved = await handler(
-                agent_id,
-                call.tool_name,
-                call.arguments,
-            )
-            if not approved:
+            try:
+                handler_parameters = inspect.signature(handler).parameters.values()
+                accepts_call_index = any(
+                    item.kind == inspect.Parameter.VAR_POSITIONAL
+                    for item in handler_parameters
+                ) or len(inspect.signature(handler).parameters) >= 4
+            except (TypeError, ValueError):
+                accepts_call_index = True
+            if accepts_call_index:
+                approval_result = await handler(
+                    agent_id, call.tool_name, call.arguments, call_index
+                )
+            else:
+                approval_result = await handler(
+                    agent_id, call.tool_name, call.arguments
+                )
+            if not approval_result:
                 raise ToolApprovalDenied(
                     f"Execution of {call.tool_name!r} was not approved."
                 )
@@ -87,6 +98,12 @@ class ToolExecutor:
                 f"{tool.idempotency_key_parameter!r}."
             )
 
+        approval_id = approval_result if tool.requires_approval and isinstance(approval_result, str) else None
+        if tool.requires_approval and invocation_repository is not None and approval_id is None:
+            raise ToolApprovalDenied(
+                "Durable invocation persistence requires an approval handler to return "
+                "the exact approved approval ID."
+            )
         invocation = None
         if tool.supports_idempotency and invocation_repository is None:
             raise ValueError(
@@ -107,6 +124,7 @@ class ToolExecutor:
                 idempotency_key=invocation_idempotency_key(
                     execution_id, agent_id, call_index
                 ),
+                approval_id=approval_id,
             )
             if invocation["status"] == "succeeded":
                 return ToolResult(

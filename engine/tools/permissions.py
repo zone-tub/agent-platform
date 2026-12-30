@@ -10,4 +10,4 @@ class ToolPermissions:
         return tool_name in self.allowed_tools
 
 
-ApprovalHandler = Callable[[str, str, dict], Awaitable[bool]]
+ApprovalHandler = Callable[..., Awaitable[bool | str]]

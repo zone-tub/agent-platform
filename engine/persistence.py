@@ -81,6 +81,7 @@ class WorkflowToolInvocationRecord(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     idempotency_key: Mapped[str | None] = mapped_column(String(255), unique=True)
+    approval_id: Mapped[str | None] = mapped_column(String(36), index=True)
     output_json: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -134,6 +135,8 @@ class ToolApprovalRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[str | None] = mapped_column(String(255))
+    call_index: Mapped[int | None] = mapped_column(Integer)
+    arguments_fingerprint: Mapped[str | None] = mapped_column(String(64))
 
 
 class ApiKeyRecord(Base):
@@ -433,6 +436,7 @@ class WorkflowRepository:
         sequence: int,
         message: dict[str, Any],
         created_at: datetime | None = None,
+        approval_id: str | None = None,
     ) -> dict[str, Any]:
         """Append one immutable model/tool message at a stable transcript position."""
         if isinstance(attempt_index, bool) or not isinstance(attempt_index, int) or attempt_index < 0:
@@ -537,6 +541,7 @@ class WorkflowRepository:
             "status": record.status,
             "attempt_count": record.attempt_count,
             "idempotency_key": record.idempotency_key,
+            "approval_id": record.approval_id,
             "output": json.loads(record.output_json) if record.output_json is not None else None,
             "error": record.error,
             "created_at": as_utc(record.created_at),
@@ -553,6 +558,7 @@ class WorkflowRepository:
         arguments_fingerprint: str,
         *,
         idempotency_key: str | None = None,
+        approval_id: str | None = None,
         created_at: datetime | None = None,
     ) -> dict[str, Any]:
         """Create or retrieve a prepared invocation without permitting identity drift."""
@@ -567,6 +573,19 @@ class WorkflowRepository:
             raise ValueError("arguments_fingerprint must be a lowercase SHA-256 hex digest.")
 
         with self.sessions.begin() as session:
+            if approval_id is not None:
+                approval = session.get(ToolApprovalRecord, approval_id)
+                if approval is None or (
+                    approval.status != "approved"
+                    or approval.execution_id != execution_id
+                    or approval.agent_id != agent_id
+                    or approval.call_index != call_index
+                    or approval.tool_name != tool_name
+                    or approval.arguments_fingerprint != arguments_fingerprint
+                ):
+                    raise ValueError(
+                        "Approval does not authorize this exact tool invocation identity."
+                    )
             record = session.scalar(
                 select(WorkflowToolInvocationRecord).where(
                     WorkflowToolInvocationRecord.execution_id == execution_id,
@@ -579,8 +598,9 @@ class WorkflowRepository:
                     record.tool_name,
                     record.arguments_fingerprint,
                     record.idempotency_key,
+                    record.approval_id,
                 )
-                requested = (tool_name, arguments_fingerprint, idempotency_key)
+                requested = (tool_name, arguments_fingerprint, idempotency_key, approval_id)
                 if identity != requested:
                     raise ValueError(
                         "Tool invocation position already exists with a different identity."
@@ -597,6 +617,7 @@ class WorkflowRepository:
                 status="prepared",
                 attempt_count=0,
                 idempotency_key=idempotency_key,
+                approval_id=approval_id,
                 created_at=created_at or datetime.now(timezone.utc),
             )
             session.add(record)
@@ -718,6 +739,8 @@ class WorkflowRepository:
                 "created_at": approval.created_at,
                 "resolved_at": approval.resolved_at,
                 "decided_by": approval.decided_by,
+                "call_index": approval.call_index,
+                "arguments_fingerprint": approval.arguments_fingerprint,
             }
             if record is None:
                 session.add(ToolApprovalRecord(approval_id=approval.approval_id, **values))
@@ -740,6 +763,8 @@ class WorkflowRepository:
                 "created_at": item.created_at,
                 "resolved_at": item.resolved_at,
                 "decided_by": item.decided_by,
+                "call_index": item.call_index,
+                "arguments_fingerprint": item.arguments_fingerprint,
             }
 
     def get_approvals(self, execution_id: str) -> tuple[dict[str, Any], ...]:
@@ -760,6 +785,8 @@ class WorkflowRepository:
                     "created_at": item.created_at,
                     "resolved_at": item.resolved_at,
                     "decided_by": item.decided_by,
+                    "call_index": item.call_index,
+                    "arguments_fingerprint": item.arguments_fingerprint,
                 }
                 for item in records
             )

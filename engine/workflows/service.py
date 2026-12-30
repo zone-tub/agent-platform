@@ -10,6 +10,7 @@ from engine.execution import GraphExecutor, ParallelExecutor, SequentialExecutor
 from engine.workflows.models import WorkflowDefinition, WorkflowMode
 from engine.persistence import WorkflowRepository
 from engine.tools.approvals import ApprovalManager, ApprovalRequest
+from engine.tools.executor import arguments_fingerprint
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,14 +303,28 @@ class WorkflowExecutionService:
                 ),
             )
 
-        async def approval_handler(agent_id: str, tool_name: str, arguments: dict[str, Any]) -> bool:
-            return await self.approval_manager.request(
+        async def approval_handler(agent_id: str, tool_name: str, arguments: dict[str, Any], call_index: int | None = None) -> bool | str:
+            approved = await self.approval_manager.request(
                 current.execution_id,
                 agent_id,
                 tool_name,
                 arguments,
+                call_index=call_index,
                 on_created=on_approval_created,
             )
+            if not approved or call_index is None:
+                return approved
+            fingerprint = arguments_fingerprint(arguments)
+            matching = [
+                item for item in self.approval_manager.list_for_execution(current.execution_id)
+                if item.agent_id == agent_id and item.tool_name == tool_name
+                and item.call_index == call_index
+                and item.arguments_fingerprint == fingerprint
+                and item.status == "approved"
+            ]
+            if len(matching) != 1:
+                raise RuntimeError("Approved tool call does not resolve to one exact approval record.")
+            return matching[0].approval_id
 
         limited_runner = _ConcurrencyLimitedRunner(
             self.runner,
