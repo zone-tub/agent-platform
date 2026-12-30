@@ -234,7 +234,10 @@ class WorkflowExecutionService:
         queue: asyncio.Queue[RuntimeEvent | None] = asyncio.Queue()
         record.subscribers.add(queue)
         try:
-            for event in record.events:
+            # Snapshot after registering the subscriber. Events published after this
+            # point are queued, so iterating the live list would yield them twice.
+            replay_events = tuple(record.events)
+            for event in replay_events:
                 yield event
             if record.snapshot.status in {"completed", "failed", "cancelled", "timed_out"}:
                 return
