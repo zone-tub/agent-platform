@@ -180,6 +180,15 @@ def test_execution_lease_is_exclusive_renewable_and_reclaimable(tmp_path):
     first = WorkflowRepository(database_url)
     second = WorkflowRepository(database_url)
     now = datetime.now(timezone.utc)
+    from engine.workflows.service import ExecutionSnapshot
+    first.save_execution(
+        ExecutionSnapshot(
+            execution_id="run-1", workflow_name="Lease test", status="running",
+            task="Lease lifecycle.", started_at=now, finished_at=None,
+        ),
+        {"name": "Lease test", "agents": []},
+        owner_id="owner",
+    )
 
     assert first.acquire_execution_lease("run-1", "worker-a", 30, now) is True
     assert second.acquire_execution_lease("run-1", "worker-b", 30, now) is False
