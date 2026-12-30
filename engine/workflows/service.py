@@ -9,6 +9,7 @@ from engine.events import RuntimeEvent
 from engine.execution import GraphExecutor, ParallelExecutor, SequentialExecutor
 from engine.workflows.models import WorkflowDefinition, WorkflowMode
 from engine.persistence import WorkflowRepository
+from engine.tools.approvals import ApprovalManager, ApprovalRequest
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,14 +38,17 @@ class _ConcurrencyLimitedRunner:
         runner: AgentRunner,
         limit: int,
         global_semaphore: asyncio.Semaphore,
+        approval_handler,
     ):
         self.runner = runner
         self.semaphore = asyncio.Semaphore(limit)
         self.global_semaphore = global_semaphore
+        self.approval_handler = approval_handler
 
     async def run(self, agent, context):
         async with self.global_semaphore:
             async with self.semaphore:
+                context.state["approval_handler"] = self.approval_handler
                 return await self.runner.run(agent, context)
 
 
@@ -55,12 +59,14 @@ class WorkflowExecutionService:
         repository: WorkflowRepository | None = None,
         *,
         max_concurrent_agents: int = 50,
+        approval_manager: ApprovalManager | None = None,
     ):
         if isinstance(max_concurrent_agents, bool) or not isinstance(max_concurrent_agents, int) or max_concurrent_agents < 1:
             raise ValueError("max_concurrent_agents must be a positive integer.")
         self.runner = runner
         self.repository = repository or WorkflowRepository()
         self.max_concurrent_agents = max_concurrent_agents
+        self.approval_manager = approval_manager or ApprovalManager()
         self._global_semaphore = asyncio.Semaphore(max_concurrent_agents)
         self._executions: dict[str, _Execution] = {}
 
@@ -169,6 +175,9 @@ class WorkflowExecutionService:
             self.runner,
             definition.max_concurrency,
             self._global_semaphore,
+            lambda agent_id, tool_name, arguments: self.approval_manager.request(
+                current.execution_id, agent_id, tool_name, arguments
+            ),
         )
         try:
             execution = executor_type(limited_runner, on_event).run(task, definition.agents)
@@ -269,6 +278,28 @@ class WorkflowExecutionService:
                 yield event
         finally:
             record.subscribers.discard(queue)
+
+    def approvals(self, execution_id: str) -> tuple[ApprovalRequest, ...] | None:
+        if self.get(execution_id) is None:
+            return None
+        return self.approval_manager.list_for_execution(execution_id)
+
+    async def decide_approval(self, approval_id: str, approved: bool) -> ApprovalRequest | None:
+        request = self.approval_manager.decide(approval_id, approved)
+        if request is None:
+            return None
+        record = self._executions.get(request.execution_id)
+        if record is not None:
+            await self._publish(
+                record,
+                RuntimeEvent(
+                    name="tool.approval.resolved",
+                    workflow_id=request.execution_id,
+                    agent_id=request.agent_id,
+                    data={"approval_id": request.approval_id, "tool_name": request.tool_name, "decision": request.status},
+                ),
+            )
+        return request
 
     def list_executions(self, limit: int = 50) -> list[dict[str, Any]]:
         return self.repository.list_executions(limit)
