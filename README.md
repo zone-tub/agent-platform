@@ -220,32 +220,32 @@ Workflow definitions support two runtime safety controls:
 
 ## Human approval API
 
-Sensitive tools move the workflow into `waiting_for_approval` while a human reviews the requested tool and arguments. The runtime emits `tool.approval.requested` and `tool.approval.resolved` events, and returns the workflow to `running` after all outstanding approvals have been decided. Cancelled approval requests remain visible in the in-process approval history. Configure a strong `AGENT_PLATFORM_APPROVAL_TOKEN` before exposing the approval endpoints. The token is sent in the `X-Approval-Token` header; requests are rejected when the token is missing or invalid. A pending request can be inspected with `GET /workflows/runs/{execution_id}/approvals` and decided with `POST /workflows/approvals/{approval_id}/decision` using `{"approved": true}` or `{"approved": false}`. An approved call resumes and executes the tool; a rejected call fails the requesting agent and does not execute the tool.
-
-Approval requests and decisions are stored in the SQLAlchemy database, including tool arguments and timestamps. On service startup, any approval still marked pending is changed to `interrupted`: the runtime cannot safely resume an in-flight tool call after a process restart, and interrupted requests cannot be approved retroactively. Completed approval history remains queryable after service recreation. This startup recovery assumes one active API process per database; multi-worker coordination and authenticated user identities/role-based authorization remain future work. Use a private, trusted network and protect the approval token.
-
-Example workflow request:
+Sensitive tools move the workflow into `waiting_for_approval` while a human reviews the requested tool and arguments. The runtime emits `tool.approval.requested` and `tool.approval.resolved` events, and returns the workflow to `running` after all outstanding approvals have been decided. Configure API keys with `AGENT_PLATFORM_API_KEYS` as a JSON object whose keys are long random secrets (at least 32 characters) and whose values contain a stable subject and roles:
 
 ```json
 {
-  "name": "Bounded research",
-  "task": "Research and summarize the topic",
-  "mode": "parallel",
-  "max_concurrency": 2,
-  "timeout_seconds": 120,
-  "agents": [
-    {
-      "id": "research-a",
-      "name": "Research A",
-      "instructions": "Research one angle."
-    },
-    {
-      "id": "research-b",
-      "name": "Research B",
-      "instructions": "Research another angle."
-    }
-  ]
+  "replace-with-a-long-random-key-at-least-32-chars": {
+    "subject": "reviewer-1",
+    "roles": ["approver"]
+  },
+  "replace-with-another-long-random-key-32-chars": {
+    "subject": "release-manager-1",
+    "roles": ["release-manager"]
+  }
 }
 ```
 
-The service-wide limit is shared across workflow runs in the same API process. It is not shared across multiple API worker processes.
+Send keys with the standard `Authorization: Bearer <api-key>` header. The server compares supplied keys in constant time and does not return them. Use a secret manager or protected environment configuration; never commit real keys. An `admin` role can approve every tool. By default, the `approver` role can approve tools. Override a tool's required roles with `AGENT_PLATFORM_TOOL_APPROVAL_ROLES`, a JSON object mapping tool names to role arrays, for example:
+
+```json
+{
+  "deploy_production": ["release-manager"],
+  "delete_customer_data": ["security-officer", "admin"]
+}
+```
+
+A principal must hold at least one role configured for the requested tool, unless it has the `admin` role. The approval list and decision endpoints both require a configured approval role. Use `GET /workflows/runs/{execution_id}/approvals` to inspect requests and `POST /workflows/approvals/{approval_id}/decision` with `{"approved": true}` or `{"approved": false}` to decide. An approved call resumes and executes the tool; a rejected call fails the requesting agent and does not execute the tool.
+
+Approval requests and decisions are stored in the SQLAlchemy database, including tool arguments and timestamps. On service startup, any approval still marked pending is changed to `interrupted`: the runtime cannot safely resume an in-flight tool call after a process restart, and interrupted requests cannot be approved retroactively. Completed approval history remains queryable after service recreation. This startup recovery assumes one active API process per database; multi-worker coordination remains future work.
+
+This API-key configuration is a lightweight deployment-level identity and role layer, not a user-management or identity-provider system. Workflow creation, listing, run details, event streaming, and cancellation endpoints are not yet protected by these approval credentials. Do not expose the complete API publicly until general endpoint authentication, per-user resource ownership, key rotation/revocation, and audit attribution are implemented.
