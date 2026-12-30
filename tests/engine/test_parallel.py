@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from engine.agents import Agent, AgentContext, AgentResult
+from engine.agents import Agent, AgentCondition, AgentContext, AgentResult
 from engine.execution import GraphExecutor
 from engine.execution import ParallelExecutor
 from engine.execution.errors import AgentExecutionError
@@ -140,9 +140,7 @@ async def test_graph_executor_skips_condition_when_dependency_output_does_not_ma
             "Writer",
             "Write only if approved",
             depends_on=("reviewer",),
-            condition=__import__("engine.agents", fromlist=["AgentCondition"]).AgentCondition(
-                "reviewer", "approved", True
-            ),
+            condition=AgentCondition("reviewer", "approved", True),
         ),
     ]
     results = await GraphExecutor(Runner(), collect).run("Review", agents)
