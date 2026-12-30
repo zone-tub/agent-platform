@@ -81,6 +81,10 @@ class ToolExecutor:
                 )
 
         invocation = None
+        if tool.supports_idempotency and invocation_repository is None:
+            raise ValueError(
+                f"Idempotent tool {call.tool_name!r} requires durable invocation persistence."
+            )
         if invocation_repository is not None:
             if not execution_id or call_index is None:
                 raise ValueError(
@@ -102,22 +106,31 @@ class ToolExecutor:
                     tool_name=call.tool_name,
                     output=invocation["output"],
                 )
-            if invocation["status"] == "running":
-                raise ToolInvocationRecoveryError(
-                    f"Tool invocation {invocation['invocation_id']} is still marked running; "
-                    "its external outcome is unknown, so it will not be replayed."
+            if invocation["status"] in ("running", "failed"):
+                if not tool.supports_idempotency:
+                    raise ToolInvocationRecoveryError(
+                        f"Tool invocation {invocation['invocation_id']} has an uncertain outcome; "
+                        "the registered tool has no idempotency contract, so it will not be replayed."
+                    )
+                invocation = invocation_repository.retry_tool_invocation(
+                    invocation["invocation_id"]
                 )
-            if invocation["status"] == "failed":
-                raise ToolInvocationRecoveryError(
-                    f"Tool invocation {invocation['invocation_id']} previously failed; "
-                    "its external outcome is unknown, so it will not be replayed."
+            elif invocation["status"] == "prepared":
+                invocation = invocation_repository.mark_tool_invocation_running(
+                    invocation["invocation_id"]
                 )
-            invocation_repository.mark_tool_invocation_running(
-                invocation["invocation_id"]
-            )
+
+        handler_arguments = dict(call.arguments)
+        if tool.supports_idempotency:
+            key_parameter = tool.idempotency_key_parameter
+            if key_parameter in handler_arguments:
+                raise ValueError(
+                    f"Tool arguments must not supply reserved idempotency parameter {key_parameter!r}."
+                )
+            handler_arguments[key_parameter] = invocation["idempotency_key"]
 
         try:
-            output = tool.handler(**call.arguments)
+            output = tool.handler(**handler_arguments)
             if inspect.isawaitable(output):
                 output = await output
         except BaseException as exc:
