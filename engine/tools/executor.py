@@ -30,6 +30,7 @@ class ToolExecutor:
         *,
         agent_id: str,
         call: ToolCall,
+        approval_handler: ApprovalHandler | None = None,
     ) -> ToolResult:
         if not self.permissions.allows(call.tool_name):
             raise ToolPermissionError(
@@ -38,11 +39,12 @@ class ToolExecutor:
 
         tool = self.registry.get(call.tool_name)
         if tool.requires_approval:
-            if self.approval_handler is None:
+            handler = approval_handler or self.approval_handler
+            if handler is None:
                 raise ToolApprovalDenied(
                     f"Tool {call.tool_name!r} requires approval, but no approval handler is configured."
                 )
-            approved = await self.approval_handler(
+            approved = await handler(
                 agent_id,
                 call.tool_name,
                 call.arguments,
