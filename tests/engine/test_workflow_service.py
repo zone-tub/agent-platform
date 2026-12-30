@@ -2158,16 +2158,15 @@ async def test_api_recovery_loop_waits_for_a_live_lease_to_expire(tmp_path):
     )
 
     app = create_app(service, api_keys=TEST_API_KEYS)
-    await app.router.startup()
     try:
-        for _ in range(100):
-            snapshot = service.get(execution_id)
-            if snapshot is not None and snapshot.status in {"completed", "failed", "interrupted"}:
-                break
-            await asyncio.sleep(0.02)
-        assert service.get(execution_id).status == "completed"
+        async with app.router.lifespan_context(app):
+            for _ in range(100):
+                snapshot = service.get(execution_id)
+                if snapshot is not None and snapshot.status in {"completed", "failed", "interrupted"}:
+                    break
+                await asyncio.sleep(0.02)
+            assert service.get(execution_id).status == "completed"
     finally:
-        await app.router.shutdown()
         repository.engine.dispose()
 
 
