@@ -1760,21 +1760,21 @@ async def test_service_renews_execution_lease_while_agent_is_running(tmp_path):
     service = WorkflowExecutionService(
         WaitingRunner(),
         repository,
-        lease_ttl_seconds=0.12,
-        lease_heartbeat_interval_seconds=0.02,
+        lease_ttl_seconds=1.0,
+        lease_heartbeat_interval_seconds=0.1,
     )
     definition = WorkflowDefinition(
         name="Heartbeat",
         agents=(Agent("worker", "Worker", "Wait."),),
     )
     execution_id = await service.start(definition, "Wait for a heartbeat.")
-    await asyncio.wait_for(entered.wait(), timeout=1)
-    await asyncio.sleep(0.16)
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    await asyncio.sleep(1.1)
 
     lease = repository.get_execution_lease(execution_id)
     assert lease is not None
     assert lease["worker_id"] == service.worker_id
-    assert lease["expires_at"] > datetime.now(timezone.utc) + timedelta(seconds=0.04)
+    assert lease["expires_at"] > datetime.now(timezone.utc) + timedelta(seconds=0.3)
 
     assert await service.cancel(execution_id) is True
     assert repository.get_execution_lease(execution_id) is None
@@ -1829,6 +1829,10 @@ async def test_expired_worker_stops_when_another_service_takes_over(tmp_path):
         await asyncio.sleep(0.005)
 
     assert replacement_service.get(execution_id).status == "completed"
+    replacement_task = replacement_service._executions[execution_id].task_handle
+    assert replacement_task is not None
+    await asyncio.wait_for(replacement_task, timeout=1)
+
     for _ in range(100):
         if first_service._executions[execution_id].task_handle.done():
             break

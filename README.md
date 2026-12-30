@@ -13,6 +13,20 @@ The project provides a Python workflow engine, a FastAPI interface, and an exten
 - Explicit tool permissions
 - Local deployment support
 
+## Visual workflow studio
+
+A React + TypeScript frontend is available in [frontend/](frontend/). It includes a drag-and-drop workflow canvas, node inspector, local draft saving, and JSON export.
+
+Run the frontend locally:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+The visual editor is being integrated with the FastAPI workflow APIs in follow-up milestones. Workflow execution from the UI is not connected yet.
+
 ## Repository layout
 
 ```text
