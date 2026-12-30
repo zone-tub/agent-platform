@@ -26,7 +26,6 @@ def upgrade() -> None:
         "workflow_executions",
         sa.Column("workflow_version", sa.Integer(), nullable=False, server_default="1"),
     )
-    op.alter_column("workflow_executions", "workflow_version", server_default=None)
     op.execute(sa.text(
         "INSERT INTO workflow_definition_versions (name, version, definition_json, created_at) "
         "SELECT name, 1, definition_json, updated_at FROM workflow_definitions"
