@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from engine.agents.base import AgentResult, AgentRunner
+from engine.agents.base import Agent, AgentCondition, AgentResult, AgentRunner
 from engine.events import RuntimeEvent
 from engine.execution import GraphExecutor, ParallelExecutor, SequentialExecutor
 from engine.workflows.models import WorkflowDefinition, WorkflowMode
@@ -125,6 +125,89 @@ class WorkflowExecutionService:
             workflow_version=data.get("workflow_version", 1),
         )
 
+    @staticmethod
+    def _definition_from_data(data: dict[str, Any]) -> WorkflowDefinition:
+        agents = []
+        for item in data["agents"]:
+            condition_data = item.get("condition")
+            condition = (
+                AgentCondition(
+                    source_agent_id=condition_data["source_agent_id"],
+                    field_path=condition_data["field_path"],
+                    equals=condition_data["equals"],
+                )
+                if condition_data is not None else None
+            )
+            agents.append(Agent(
+                id=item["id"],
+                name=item["name"],
+                instructions=item["instructions"],
+                model=item.get("model"),
+                tools=tuple(item.get("tools", ())),
+                max_retries=item.get("max_retries", 0),
+                timeout_seconds=item.get("timeout_seconds"),
+                condition=condition,
+                depends_on=tuple(item.get("depends_on", ())),
+            ))
+        return WorkflowDefinition(
+            name=data["name"],
+            agents=tuple(agents),
+            mode=WorkflowMode(data.get("mode", WorkflowMode.SEQUENTIAL.value)),
+            max_concurrency=data.get("max_concurrency", 10),
+            timeout_seconds=data.get("timeout_seconds"),
+        )
+
+    async def resume(self, execution_id: str, *, owner_id: str | None = None) -> bool:
+        """Resume an interrupted workflow that has no external tool side effects."""
+        if execution_id in self._executions:
+            return False
+        persisted = self.repository.get_execution(execution_id)
+        if persisted is None or persisted["owner_id"] != owner_id:
+            return False
+        if persisted["status"] != "interrupted":
+            return False
+
+        definition_data = persisted["definition"]
+        definition = self._definition_from_data(definition_data)
+        # Replaying a tool-calling agent can repeat an external side effect if the
+        # process died after the tool ran but before its agent checkpoint committed.
+        if any(agent.tools for agent in definition.agents):
+            raise ValueError(
+                "This workflow contains tool-calling agents and cannot be safely resumed yet."
+            )
+
+        checkpoints = self.repository.get_agent_checkpoints(execution_id)
+        checkpoint_results = tuple(
+            AgentResult(item["agent_id"], item["output"], item["usage"])
+            for item in checkpoints
+        )
+        known_agent_ids = {agent.id for agent in definition.agents}
+        if any(item.agent_id not in known_agent_ids for item in checkpoint_results):
+            raise ValueError("Stored checkpoints do not match the saved workflow definition.")
+
+        snapshot = ExecutionSnapshot(
+            execution_id=execution_id,
+            workflow_name=persisted["workflow_name"],
+            workflow_version=persisted["workflow_version"],
+            status="queued",
+            task=persisted["task"],
+            started_at=persisted["started_at"],
+            finished_at=None,
+            results=checkpoint_results,
+        )
+        record = _Execution(
+            snapshot=snapshot,
+            definition_data=definition_data,
+            owner_id=persisted["owner_id"],
+        )
+        self._executions[execution_id] = record
+        self.repository.save_execution(snapshot, definition_data, persisted["owner_id"])
+        record.task_handle = asyncio.create_task(
+            self._run(record, definition, persisted["task"]),
+            name=f"workflow-resume-{execution_id}",
+        )
+        return True
+
     async def start(self, definition: WorkflowDefinition, task: str, *, owner_id: str | None = None) -> str:
         if not task.strip():
             raise ValueError("Task must not be empty.")
@@ -232,7 +315,9 @@ class WorkflowExecutionService:
             ),
         )
         try:
-            execution = executor_type(limited_runner, on_event).run(task, definition.agents)
+            execution = executor_type(limited_runner, on_event).run(
+                task, definition.agents, completed_results=current.results
+            )
             results = (
                 await asyncio.wait_for(execution, timeout=definition.timeout_seconds)
                 if definition.timeout_seconds is not None
