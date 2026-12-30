@@ -134,7 +134,7 @@ class WorkflowExecutionService:
             finished_at=None,
         )
         definition_data = self._definition_data(definition)
-        version = self.repository.save_definition(definition.name, definition_data, now)
+        version = self.repository.save_definition(definition.name, definition_data, now, owner_id)
         snapshot = ExecutionSnapshot(
             execution_id=snapshot.execution_id, workflow_name=snapshot.workflow_name,
             status=snapshot.status, task=snapshot.task, started_at=snapshot.started_at,
@@ -299,6 +299,12 @@ class WorkflowExecutionService:
     def definition_for_execution(self, execution_id: str) -> dict[str, Any] | None:
         persisted = self.repository.get_execution(execution_id)
         return persisted.get("definition") if persisted is not None else None
+
+    def list_definition_versions(self, name: str, *, owner_id: str | None = None) -> list[dict[str, Any]]:
+        return self.repository.list_definition_versions(name, owner_id=owner_id)
+
+    def get_definition_version(self, name: str, version: int, *, owner_id: str | None = None) -> dict[str, Any] | None:
+        return self.repository.get_definition_version(name, version, owner_id=owner_id)
 
     def events(self, execution_id: str, after: int = 0) -> tuple[RuntimeEvent, ...] | None:
         record = self._executions.get(execution_id)
