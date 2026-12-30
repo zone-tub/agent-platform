@@ -221,7 +221,7 @@ def test_service_startup_marks_incomplete_persisted_runs_interrupted(tmp_path, s
     assert restored is not None
     assert restored.status == "interrupted"
     assert restored.finished_at is not None
-    assert restored.error == "Execution interrupted by service restart."
+    assert restored.error == "Execution interrupted because its worker lease expired or was missing."
 
 def test_repository_lists_execution_history(tmp_path):
     from engine.persistence import WorkflowRepository
@@ -1109,6 +1109,10 @@ async def test_resume_skips_checkpointed_tool_agents_without_replaying_side_effe
         await asyncio.sleep(0.005)
 
     completed = service.get(execution_id)
+    for _ in range(100):
+        if repository.get_execution_lease(execution_id) is None:
+            break
+        await asyncio.sleep(0.005)
     interrupted = ExecutionSnapshot(
         execution_id=execution_id,
         workflow_name=completed.workflow_name,
@@ -1737,6 +1741,7 @@ async def test_api_resumes_eligible_tool_workflow_with_owner_scoping(tmp_path):
 @pytest.mark.asyncio
 async def test_service_renews_execution_lease_while_agent_is_running(tmp_path):
     from datetime import timedelta
+    from engine.persistence import WorkflowRepository
 
     repository = WorkflowRepository(f"sqlite:///{tmp_path / 'lease-heartbeat.db'}")
     entered = asyncio.Event()
@@ -1772,6 +1777,8 @@ async def test_service_renews_execution_lease_while_agent_is_running(tmp_path):
 
 @pytest.mark.asyncio
 async def test_expired_worker_stops_when_another_service_takes_over(tmp_path):
+    from engine.persistence import WorkflowRepository
+
     repository = WorkflowRepository(f"sqlite:///{tmp_path / 'lease-takeover.db'}")
     entered = asyncio.Event()
 
