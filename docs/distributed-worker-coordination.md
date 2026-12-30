@@ -24,7 +24,7 @@ A worker acquires the lease before scheduling execution and renews it periodical
 5. [Complete] Release leases on terminal completion, failure, or cancellation.
 6. [Complete] Make approval decisions durable and pollable across processes.
 7. [Complete] Persist cancellation requests and poll the durable event log for cross-process event streaming.
-8. [In progress] Enforce one shared agent concurrency cap across all API processes with expiring database-backed slots.
+8. [Complete] Enforce one shared agent concurrency cap across all API processes with expiring database-backed slots.
 
 ## Safety limits
 
