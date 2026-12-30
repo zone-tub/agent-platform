@@ -305,12 +305,41 @@ class WorkflowExecutionService:
         for queue in tuple(record.subscribers):
             await queue.put(event)
 
+    async def _heartbeat_execution_lease(self, record: _Execution) -> None:
+        if record.lease_worker_id is None:
+            return
+        while True:
+            await asyncio.sleep(self.lease_heartbeat_interval_seconds)
+            try:
+                renewed = self.repository.renew_execution_lease(
+                    record.snapshot.execution_id,
+                    record.lease_worker_id,
+                    self.lease_ttl_seconds,
+                )
+            except Exception:
+                renewed = False
+            if renewed:
+                continue
+            persisted = self.repository.get_execution(record.snapshot.execution_id)
+            if persisted is not None and persisted["status"] in {
+                "completed", "failed", "cancelled", "timed_out"
+            }:
+                return
+            record.lease_lost = True
+            if record.task_handle is not None and not record.task_handle.done():
+                record.task_handle.cancel()
+            return
+
     async def _run(
         self,
         record: _Execution,
         definition: WorkflowDefinition,
         task: str,
     ) -> None:
+        heartbeat_task = asyncio.create_task(
+            self._heartbeat_execution_lease(record),
+            name=f"workflow-lease-heartbeat-{record.snapshot.execution_id}",
+        )
         current = record.snapshot
         record.snapshot = ExecutionSnapshot(
             execution_id=current.execution_id,
@@ -438,10 +467,15 @@ class WorkflowExecutionService:
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
                 workflow_version=current.workflow_version,
-                status="cancelled",
+                status="interrupted" if record.lease_lost else "cancelled",
                 task=task,
                 started_at=current.started_at,
-                finished_at=datetime.now(timezone.utc),
+                finished_at=None if record.lease_lost else datetime.now(timezone.utc),
+                results=current.results,
+                error=(
+                    "Worker execution lease was lost; execution stopped to prevent concurrent work."
+                    if record.lease_lost else None
+                ),
             )
             self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
             raise
@@ -485,6 +519,12 @@ class WorkflowExecutionService:
                 )
             self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
         finally:
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    current.execution_id, record.lease_worker_id
+                )
             for queue in tuple(record.subscribers):
                 await queue.put(None)
 
