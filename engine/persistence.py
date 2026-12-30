@@ -28,6 +28,7 @@ class WorkflowDefinitionVersionRecord(Base):
 
     name: Mapped[str] = mapped_column(String(255), primary_key=True)
     version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[str | None] = mapped_column(String(255), index=True)
     definition_json: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -246,18 +247,21 @@ class WorkflowRepository:
                 for item in records
             ]
 
-    def save_definition(self, name: str, definition: dict[str, Any], updated_at: datetime) -> int:
+    def save_definition(self, name: str, definition: dict[str, Any], updated_at: datetime, owner_id: str | None = None) -> int:
         serialized = json.dumps(definition)
         with self.sessions.begin() as session:
             latest = session.scalar(
                 select(WorkflowDefinitionVersionRecord.version)
-                .where(WorkflowDefinitionVersionRecord.name == name)
+                .where(
+                    WorkflowDefinitionVersionRecord.name == name,
+                    WorkflowDefinitionVersionRecord.owner_id == owner_id,
+                )
                 .order_by(WorkflowDefinitionVersionRecord.version.desc())
                 .limit(1)
             )
             version = (latest or 0) + 1
             session.add(WorkflowDefinitionVersionRecord(
-                name=name, version=version, definition_json=serialized, created_at=updated_at
+                name=name, version=version, owner_id=owner_id, definition_json=serialized, created_at=updated_at
             ))
             record = session.get(WorkflowDefinitionRecord, name)
             if record is None:
@@ -269,12 +273,14 @@ class WorkflowRepository:
                 record.updated_at = updated_at
             return version
 
-    def get_definition_version(self, name: str, version: int) -> dict[str, Any] | None:
+    def get_definition_version(self, name: str, version: int, owner_id: str | None = None) -> dict[str, Any] | None:
         with self.sessions() as session:
             record = session.get(WorkflowDefinitionVersionRecord, (name, version))
-            return json.loads(record.definition_json) if record is not None else None
+            if record is None or record.owner_id != owner_id:
+                return None
+            return json.loads(record.definition_json)
 
-    def list_definition_versions(self, name: str) -> list[dict[str, Any]]:
+    def list_definition_versions(self, name: str, owner_id: str | None = None) -> list[dict[str, Any]]:
         with self.sessions() as session:
             records = session.scalars(
                 select(WorkflowDefinitionVersionRecord)
@@ -282,7 +288,7 @@ class WorkflowRepository:
                 .order_by(WorkflowDefinitionVersionRecord.version.desc())
             ).all()
             return [
-                {"name": item.name, "version": item.version, "created_at": item.created_at}
+                {"name": item.name, "version": item.version, "created_at": item.created_at, "owner_id": item.owner_id}
                 for item in records
             ]
 
