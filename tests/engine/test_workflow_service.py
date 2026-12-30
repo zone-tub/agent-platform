@@ -2224,3 +2224,37 @@ async def test_recovery_can_reclaim_interrupted_run_from_same_service(tmp_path):
         await asyncio.sleep(0.005)
     assert service.get(execution_id).status == "completed"
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_api_allows_configured_frontend_origin_and_authorization_preflight():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    app = create_app(
+        WorkflowExecutionService(RecordingRunner()),
+        api_keys=TEST_API_KEYS,
+        cors_origins=["http://localhost:5173"],
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://api") as client:
+        response = await client.options(
+            "/workflows/runs",
+            headers={
+                "Origin": "http://localhost:5173",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        assert response.status_code == 200
+        assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+        assert "authorization" in response.headers["access-control-allow-headers"].lower()
+
+        rejected = await client.options(
+            "/workflows/runs",
+            headers={
+                "Origin": "https://untrusted.example",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "authorization,content-type",
+            },
+        )
+        assert "access-control-allow-origin" not in rejected.headers
