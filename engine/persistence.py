@@ -148,6 +148,23 @@ class WorkflowRepository:
                 for item in records
             )
 
+    def interrupt_incomplete_executions(self) -> int:
+        """Mark runs left active by a previous process as interrupted."""
+        with self.sessions.begin() as session:
+            records = session.scalars(
+                select(WorkflowExecutionRecord).where(
+                    WorkflowExecutionRecord.status.in_(
+                        ("queued", "running", "waiting_for_approval")
+                    )
+                )
+            ).all()
+            now = datetime.now(timezone.utc)
+            for record in records:
+                record.status = "interrupted"
+                record.finished_at = now
+                record.error = "Execution interrupted by service restart."
+            return len(records)
+
     def interrupt_pending_approvals(self) -> int:
         with self.sessions.begin() as session:
             records = session.scalars(
