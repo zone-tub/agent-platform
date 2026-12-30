@@ -114,6 +114,7 @@ class LLMRunner:
                 result = await self.tool_executor.execute(
                     agent_id=agent.id,
                     call=ToolCall(tool_name=call.name, arguments=call.arguments),
+                    approval_handler=context.state.get("approval_handler"),
                 )
                 messages.append({
                     "role": "tool",
