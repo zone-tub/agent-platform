@@ -130,6 +130,10 @@ The API exposes workflow execution endpoints when a `WorkflowExecutionService` i
 - `DELETE /workflows/runs/{execution_id}` requests cancellation.
 - `POST /workflows/runs/{execution_id}/resume` explicitly resumes an interrupted workflow from its durable agent checkpoints. The request is owner-scoped and returns HTTP 409 when the run is not interrupted or cannot be safely replayed.
 
+## Safe tool-call recovery
+
+Tool-calling workflows remain ineligible for automatic resume. The recovery design, including durable invocation records, stable idempotency keys, model/tool transcript replay, approval linkage, and failure-injection requirements, is documented in [docs/safe-tool-recovery.md](docs/safe-tool-recovery.md). This is a design proposal only; it does not change runtime behavior or claim exactly-once execution.
+
 ## Persistent workflow storage
 
 Workflow definitions, execution snapshots, agent outputs, and runtime events are stored through SQLAlchemy. SQLite is the default for local development. Set `AGENT_PLATFORM_DATABASE_URL` to a PostgreSQL SQLAlchemy URL to use PostgreSQL:

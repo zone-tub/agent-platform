@@ -1,0 +1,106 @@
+# Safe tool-call recovery design
+
+## Status
+
+Design proposal. This document does not enable tool-calling workflow resume. Until the runtime implements and tests the persistence and replay contract below, workflows containing tool-calling agents must continue to be rejected by the resume endpoint.
+
+## Problem
+
+An agent can receive a tool call from the model, execute the handler, and then lose the process before the agent result is checkpointed. On restart, rerunning the agent can execute the same external action again. A database transaction cannot atomically commit with an arbitrary external service, so the platform must not claim exactly-once execution by itself.
+
+Human approval introduces a related boundary: an approval can be granted before the tool runs, while the process can fail before or after the external action. A saved approval decision alone is not proof that the action completed.
+
+## Required invariants
+
+1. Never infer that a tool ran successfully merely because it was approved.
+2. Never rerun an uncertain side effect unless the tool has an explicit idempotency contract and receives the same stable idempotency key.
+3. Never return a previously stored tool result for a different tool name or different arguments.
+4. If the model produces a different call sequence during replay, fail closed rather than matching calls by position alone.
+5. Preserve the current default: workflows with tools are not resumable until every tool call in the interrupted execution can be reconciled safely.
+6. A tool that does not support idempotency remains non-resumable if its invocation outcome is uncertain.
+7. Do not describe this as exactly-once execution. The platform can provide deduplicated retries only when the external tool handler and its downstream service honor the idempotency key.
+
+## Proposed persisted invocation record
+
+Add a `workflow_tool_invocations` table with a stable invocation ID and these fields:
+
+- `execution_id`, `agent_id`, and a monotonically increasing `call_index` scoped to the agent execution.
+- `tool_name` and a canonical JSON argument fingerprint (plus arguments where retention policy permits).
+- `status`: `prepared`, `running`, `succeeded`, or `failed`.
+- `idempotency_key`, nullable for tools that do not support idempotency.
+- `output_json` and `error`, nullable until available.
+- `created_at`, `started_at`, and `finished_at`.
+
+Enforce uniqueness on `(execution_id, agent_id, call_index)`. Store the record before invoking the handler. Persist the output and terminal status immediately after the handler returns.
+
+The invocation record is an audit and recovery ledger, not proof that a remote action happened. A crash while a record is `running` is an uncertain outcome.
+
+## Tool idempotency contract
+
+Extend tool registration with an explicit idempotency capability. A tool is eligible for automatic retry only when its handler accepts a documented idempotency-key parameter and the tool's downstream operation honors that key for a defined retention period.
+
+The platform should generate a stable key from the workflow execution ID, agent ID, and invocation index. The key must not depend on a provider-generated tool-call ID because providers may produce different IDs when an agent is replayed.
+
+Before reusing a stored invocation, compare the tool name and canonical argument fingerprint. A mismatch must raise a recovery conflict and stop the workflow. Do not execute the new call.
+
+For a `succeeded` record with matching identity, return the persisted output without calling the handler. For a `running` record, retry only if the registered tool explicitly supports the same idempotency key; otherwise stop and require manual reconciliation. A `prepared` record can be safely started only if no handler invocation was attempted. The implementation must make the transition to `running` durable before calling the handler.
+
+## Model-response replay
+
+Stable invocation indexes alone are insufficient if the model changes its tool-call sequence after restart. The runtime must persist the assistant tool-call message and the corresponding tool results as a per-agent continuation checkpoint, or otherwise prove that replay is following the same ordered call sequence.
+
+On resume, the runner should first load the persisted transcript. It must not ask the model to regenerate already-issued tool calls. After reconciling any uncertain invocation, it should append the stored tool result and continue the conversation from the exact saved transcript.
+
+If a crash occurs before a model response containing tool calls is durably stored, no tool may have run yet. If a crash occurs after the response is stored, its calls become the authoritative sequence for recovery.
+
+## Approval recovery
+
+Approval and invocation are separate states:
+
+- `pending`: waiting for a human decision; no handler may run.
+- `approved`: authorization exists, but the tool may not have started.
+- `rejected`: the handler must never run for that approval.
+- `interrupted`: the previous process no longer owns the waiting task; this is not an approval.
+- Invocation states are tracked separately in `workflow_tool_invocations`.
+
+A resumed workflow must not silently treat an old pending approval as approved. The first implementation should require a fresh human decision for any approval whose execution was not durably started. If the approval was approved and the invocation is already recorded as succeeded, reuse the stored result. If it was approved and the invocation is uncertain, follow the tool idempotency rules above.
+
+Approval decisions must be linked to a specific invocation ID so an approval cannot authorize a different tool call or changed arguments. The approval API should expose the invocation identity and preserve owner/approver authorization checks.
+
+## Resume eligibility
+
+A tool-calling workflow may be resumed only if all of the following hold:
+
+1. The workflow is interrupted and the authenticated owner matches.
+2. The saved workflow definition and registered tools are available and compatible.
+3. The per-agent model/tool transcript is complete through the last issued tool call.
+4. Every prior invocation is either succeeded with a matching fingerprint, or safely retryable under the registered idempotency contract.
+5. Every required approval is valid for that exact invocation; no pending approval is treated as approval.
+6. No invocation has an unresolved mismatch or an uncertain non-idempotent outcome.
+
+Otherwise return a conflict and leave the workflow interrupted for manual reconciliation.
+
+## Implementation sequence
+
+1. Add the invocation model, migration, repository methods, and persistence tests. Do not change resume eligibility.
+2. Add explicit tool idempotency metadata and handler-key delivery, with validation tests.
+3. Persist per-agent model/tool transcripts and add crash-boundary tests around model response storage, invocation start, handler completion, and result persistence.
+4. Link approvals to invocation IDs and test restart behavior for pending, approved, rejected, and completed invocations.
+5. Add resume reconciliation behind the strict eligibility checks. Keep non-idempotent or ambiguous calls blocked.
+6. Document operational recovery for calls that cannot be reconciled automatically.
+
+## Required failure-injection tests
+
+- Crash after a tool-call response is stored but before any invocation starts.
+- Crash after invocation is marked running but before the handler is called.
+- Crash after the external handler succeeds but before its output is persisted.
+- Retry an idempotent handler with the same key and verify downstream deduplication.
+- Attempt to replay with changed arguments or tool name and verify fail-closed behavior.
+- Reuse a succeeded invocation and verify the handler is not called again.
+- Restart with pending, approved, rejected, and interrupted approvals.
+- Verify that a pending approval never runs a tool and that an approval cannot be reused for a different invocation.
+- Verify owner scoping and that existing tool-free recovery remains unchanged.
+
+## Operational limitation
+
+Even with this design, a non-idempotent external service can leave an ambiguous outcome if the process dies after the side effect but before the platform records success. Such an invocation must remain blocked until an operator reconciles it with the external system. This is safer than silently duplicating the action.
