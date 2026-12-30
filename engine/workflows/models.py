@@ -20,6 +20,10 @@ class WorkflowDefinition:
     timeout_seconds: float | None = None
 
     def __post_init__(self) -> None:
+        try:
+            object.__setattr__(self, "mode", WorkflowMode(self.mode))
+        except ValueError as exc:
+            raise WorkflowValidationError(f"Unsupported workflow mode: {self.mode!r}.") from exc
         if not self.name.strip():
             raise WorkflowValidationError("Workflow name must not be empty.")
         if not self.agents:
