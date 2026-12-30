@@ -1,14 +1,119 @@
-"""HTTP entry point for Agent Platform."""
-from fastapi import FastAPI
+import json
+from typing import Any
 
-app = FastAPI(
-    title="Agent Platform API",
-    version="0.1.0",
-    description="API for building and orchestrating collaborative AI agents.",
-)
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from engine.agents.base import Agent
+from engine.workflows import WorkflowDefinition, WorkflowExecutionService, WorkflowMode
 
 
-@app.get("/health", tags=["system"])
-async def health() -> dict[str, str]:
-    """Return service health."""
-    return {"status": "ok", "service": "agent-platform"}
+class AgentRequest(BaseModel):
+    id: str
+    name: str
+    instructions: str
+    model: str | None = None
+    tools: list[str] = Field(default_factory=list)
+
+
+class WorkflowRunRequest(BaseModel):
+    name: str
+    task: str
+    mode: WorkflowMode = WorkflowMode.SEQUENTIAL
+    agents: list[AgentRequest]
+
+
+def create_app(workflow_service: WorkflowExecutionService | None = None) -> FastAPI:
+    application = FastAPI(
+        title="Agent Platform API",
+        version="0.2.0",
+        description="Build and orchestrate collaborative AI agents.",
+    )
+    application.state.workflow_service = workflow_service
+
+    @application.get("/health", tags=["system"])
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @application.post("/workflows/runs", tags=["workflows"], status_code=202)
+    async def start_workflow(request: WorkflowRunRequest) -> dict[str, str]:
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        definition = WorkflowDefinition(
+            name=request.name,
+            agents=tuple(
+                Agent(
+                    id=item.id,
+                    name=item.name,
+                    instructions=item.instructions,
+                    model=item.model,
+                    tools=tuple(item.tools),
+                )
+                for item in request.agents
+            ),
+            mode=request.mode,
+        )
+        try:
+            execution_id = await service.start(definition, request.task)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"execution_id": execution_id, "status": "queued"}
+
+    @application.get("/workflows/runs/{execution_id}", tags=["workflows"])
+    async def get_workflow(execution_id: str) -> dict[str, Any]:
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        snapshot = service.get(execution_id)
+        if snapshot is None:
+            raise HTTPException(status_code=404, detail="Workflow execution not found.")
+        return {
+            "execution_id": snapshot.execution_id,
+            "workflow_name": snapshot.workflow_name,
+            "status": snapshot.status,
+            "task": snapshot.task,
+            "started_at": snapshot.started_at.isoformat(),
+            "finished_at": snapshot.finished_at.isoformat() if snapshot.finished_at else None,
+            "results": [
+                {"agent_id": result.agent_id, "output": result.output}
+                for result in snapshot.results
+            ],
+            "error": snapshot.error,
+        }
+
+    @application.get("/workflows/runs/{execution_id}/events", tags=["workflows"])
+    async def stream_workflow_events(execution_id: str) -> StreamingResponse:
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        if service.get(execution_id) is None:
+            raise HTTPException(status_code=404, detail="Workflow execution not found.")
+
+        async def event_stream():
+            async for event in service.stream(execution_id):
+                payload = {
+                    "name": event.name,
+                    "timestamp": event.timestamp.isoformat(),
+                    "workflow_id": event.workflow_id,
+                    "agent_id": event.agent_id,
+                    "data": event.data,
+                }
+                yield f"data: {json.dumps(payload, default=str)}\\n\\n"
+
+        return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+    @application.delete("/workflows/runs/{execution_id}", tags=["workflows"])
+    async def cancel_workflow(execution_id: str) -> dict[str, bool]:
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        if service.get(execution_id) is None:
+            raise HTTPException(status_code=404, detail="Workflow execution not found.")
+        return {"cancelled": await service.cancel(execution_id)}
+
+    return application
+
+
+app = create_app()

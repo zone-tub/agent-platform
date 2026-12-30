@@ -1,0 +1,131 @@
+import json
+from typing import Any
+
+from engine.agents.base import Agent, AgentContext, AgentResult
+from engine.providers.base import ModelProvider
+from engine.tools.executor import ToolExecutor
+from engine.tools.permissions import ToolPermissions
+from engine.tools.registry import ToolRegistry
+from engine.tools.types import ToolCall
+
+
+class LLMRunner:
+    def __init__(
+        self,
+        provider: ModelProvider,
+        default_model: str,
+        *,
+        tool_registry: ToolRegistry | None = None,
+        tool_executor: ToolExecutor | None = None,
+        permissions: ToolPermissions | None = None,
+        max_tool_rounds: int = 5,
+    ):
+        if not default_model.strip():
+            raise ValueError("default_model must not be empty")
+        if max_tool_rounds < 1:
+            raise ValueError("max_tool_rounds must be at least 1")
+        if tool_executor is not None and tool_registry is None:
+            raise ValueError("tool_registry is required when tool_executor is configured")
+        self.provider = provider
+        self.default_model = default_model
+        self.tool_registry = tool_registry
+        self.tool_executor = tool_executor
+        self.permissions = permissions
+        self.max_tool_rounds = max_tool_rounds
+
+    async def run(self, agent: Agent, context: AgentContext) -> AgentResult:
+        model = agent.model or self.default_model
+        messages: list[dict[str, Any]] = [{
+            "role": "user",
+            "content": (
+                f"Task:\n{context.task}\n\n"
+                f"Previous workflow output:\n"
+                f"{context.state.get('previous_output', 'No previous output.')}"
+            ),
+        }]
+
+        available = self._available_tools(agent)
+        if agent.tools and not available:
+            raise PermissionError(f"Agent {agent.id!r} has no permitted registered tools.")
+        if not available:
+            output = await self.provider.generate(
+                model=model,
+                system_prompt=agent.instructions,
+                messages=messages,
+            )
+            return AgentResult(agent_id=agent.id, output=output)
+
+        if not hasattr(self.provider, "complete"):
+            raise RuntimeError("The configured model provider does not support tool calling.")
+
+        schemas = [self._tool_schema(tool) for tool in available]
+        for _ in range(self.max_tool_rounds + 1):
+            response = await self.provider.complete(
+                model=model,
+                system_prompt=agent.instructions,
+                messages=messages,
+                tools=schemas,
+            )
+            if not response.tool_calls:
+                if response.content is None:
+                    raise RuntimeError("Provider returned neither text nor tool calls.")
+                return AgentResult(agent_id=agent.id, output=response.content)
+
+            assistant_message: dict[str, Any] = {
+                "role": "assistant",
+                "content": response.content,
+                "tool_calls": [{
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": json.dumps(call.arguments),
+                    },
+                } for call in response.tool_calls],
+            }
+            messages.append(assistant_message)
+
+            for call in response.tool_calls:
+                if call.name not in {tool.name for tool in available}:
+                    raise PermissionError(
+                        f"Agent {agent.id!r} requested unavailable tool {call.name!r}."
+                    )
+                result = await self.tool_executor.execute(
+                    agent_id=agent.id,
+                    call=ToolCall(tool_name=call.name, arguments=call.arguments),
+                )
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": json.dumps(result.output, default=str),
+                })
+
+        raise RuntimeError(
+            f"Agent {agent.id!r} exceeded the maximum of {self.max_tool_rounds} tool rounds."
+        )
+
+    def _available_tools(self, agent: Agent):
+        if not agent.tools:
+            return []
+        if self.tool_registry is None or self.tool_executor is None or self.permissions is None:
+            raise RuntimeError("Agent tools require a registry, executor, and permissions.")
+        tools = []
+        for name in agent.tools:
+            if not self.permissions.allows(name):
+                continue
+            try:
+                tools.append(self.tool_registry.get(name))
+            except KeyError:
+                continue
+        return tools
+
+    @staticmethod
+    def _tool_schema(tool):
+        return {
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+            },
+        }

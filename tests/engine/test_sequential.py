@@ -1,5 +1,8 @@
-from engine.agents.base import Agent, AgentContext, AgentResult
-from engine.execution.sequential import SequentialExecutor
+import pytest
+
+from engine.agents import Agent, AgentContext, AgentResult
+from engine.execution import SequentialExecutor
+from engine.execution.errors import AgentExecutionError, WorkflowValidationError
 
 
 class EchoRunner:
@@ -8,11 +11,12 @@ class EchoRunner:
         return AgentResult(agent_id=agent.id, output=f"{agent.name}: {previous}")
 
 
-async def test_sequential_executor_passes_outputs_between_agents():
+@pytest.mark.asyncio
+async def test_agents_receive_previous_agent_output():
     events = []
 
-    async def collect(event, payload):
-        events.append((event, payload))
+    async def collect(event):
+        events.append(event)
 
     agents = [
         Agent(id="researcher", name="Researcher", instructions="Gather facts."),
@@ -20,20 +24,47 @@ async def test_sequential_executor_passes_outputs_between_agents():
     ]
     executor = SequentialExecutor(EchoRunner(), on_event=collect)
 
-    results = await executor.run("Explore agent orchestration", agents)
+    results = await executor.run("Explore orchestration", agents)
 
-    assert [result.agent_id for result in results] == ["researcher", "writer"]
-    assert results[-1].output == "Writer: Researcher: Explore agent orchestration"
-    assert events[0][0] == "workflow.started"
-    assert events[-1][0] == "workflow.completed"
+    assert results[-1].output == "Writer: Researcher: Explore orchestration"
+    assert [event.name for event in events] == [
+        "workflow.started",
+        "agent.started",
+        "agent.completed",
+        "agent.started",
+        "agent.completed",
+        "workflow.completed",
+    ]
 
 
+@pytest.mark.asyncio
 async def test_empty_task_is_rejected():
     executor = SequentialExecutor(EchoRunner())
 
-    try:
-        await executor.run("  ", [Agent(id="a", name="A", instructions="")])
-    except ValueError as exc:
-        assert "task" in str(exc)
-    else:
-        raise AssertionError("Expected ValueError")
+    with pytest.raises(WorkflowValidationError):
+        await executor.run(" ", [Agent(id="a", name="A", instructions="")])
+
+
+@pytest.mark.asyncio
+async def test_duplicate_agent_ids_are_rejected():
+    executor = SequentialExecutor(EchoRunner())
+    agents = [
+        Agent(id="same", name="First", instructions=""),
+        Agent(id="same", name="Second", instructions=""),
+    ]
+
+    with pytest.raises(WorkflowValidationError):
+        await executor.run("task", agents)
+
+
+@pytest.mark.asyncio
+async def test_runner_errors_are_reported_with_agent_id():
+    class BrokenRunner:
+        async def run(self, agent, context):
+            raise RuntimeError("provider unavailable")
+
+    executor = SequentialExecutor(BrokenRunner())
+    agent = Agent(id="researcher", name="Researcher", instructions="")
+
+    with pytest.raises(AgentExecutionError, match="researcher"):
+        await executor.run("task", [agent])

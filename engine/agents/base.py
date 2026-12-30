@@ -1,36 +1,28 @@
-"""Framework-independent contracts for agents."""
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Agent:
-    """A named worker in a workflow."""
-
     id: str
     name: str
     instructions: str
+    model: str | None = None
+    tools: tuple[str, ...] = ()
 
 
-@dataclass
+@dataclass(slots=True)
 class AgentContext:
-    """Information and shared state available during an agent run."""
-
     task: str
     state: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class AgentResult:
-    """Structured output returned by an agent."""
-
     agent_id: str
     output: Any
 
 
 class AgentRunner(Protocol):
-    """Adapter implemented by model-backed or deterministic agent runners."""
-
     async def run(self, agent: Agent, context: AgentContext) -> AgentResult:
-        """Execute one agent and return its structured result."""
         ...
