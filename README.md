@@ -68,11 +68,6 @@ pytest
 
 The model provider currently supports OpenAI-compatible chat completion APIs. This includes hosted providers and local servers that expose the same API shape. Sequential workflows pass each result to the next agent. Parallel workflows start agents with the same initial workflow state and collect their results in the configured order. Tools can be registered with the runtime, restricted through an allowlist, and marked for approval before execution.
 
-## License
-
-MIT
-
-
 ## Current engine capabilities
 
 - Sequential and parallel agent execution
@@ -82,31 +77,36 @@ MIT
 - Approval gates for sensitive tools
 - Runtime events and FastAPI health endpoint
 - Workflow execution IDs, status tracking, cancellation, and event streaming
+- Persistent workflow definitions, execution snapshots, agent outputs, and runtime events
 
-Run the test suite:
-
-```bash
-python -m pytest -q -p no:cacheprovider
-```
-
-Tool-calling agents use the `tools` tuple on `Agent`. Register each tool in a
-`ToolRegistry`, configure `ToolPermissions`, and pass the registry, permissions,
-and a `ToolExecutor` to `LLMRunner`. Tools can declare JSON-schema parameters
-through `Tool.parameters`.
-
+Tool-calling agents use the `tools` tuple on `Agent`. Register each tool in a `ToolRegistry`, configure `ToolPermissions`, and pass the registry, permissions, and a `ToolExecutor` to `LLMRunner`. Tools can declare JSON-schema parameters through `Tool.parameters`.
 
 ## Workflow execution API
 
-The API exposes workflow execution endpoints when a `WorkflowExecutionService`
-is injected into `create_app`. The default exported `app` intentionally has no
-model provider configured, so workflow-run requests return HTTP 503 until the
-application is wired to a real `AgentRunner`.
+The API exposes workflow execution endpoints when a `WorkflowExecutionService` is injected into `create_app`. The default exported `app` intentionally has no model provider configured, so workflow-run requests return HTTP 503 until the application is wired to a real `AgentRunner`.
 
 - `POST /workflows/runs` starts a workflow and returns an execution ID.
+- `GET /workflows/runs?limit=50` returns persisted execution history.
 - `GET /workflows/runs/{execution_id}` returns status and completed agent results.
 - `GET /workflows/runs/{execution_id}/events` streams runtime events using SSE.
 - `DELETE /workflows/runs/{execution_id}` requests cancellation.
 
-The execution service currently keeps execution records in memory. Restarting
-the API process clears those records; persistent storage and distributed
-execution are later milestones.
+## Persistent workflow storage
+
+Workflow definitions, execution snapshots, agent outputs, and runtime events are stored through SQLAlchemy. SQLite is the default for local development. Set `AGENT_PLATFORM_DATABASE_URL` to a PostgreSQL SQLAlchemy URL to use PostgreSQL:
+
+```powershell
+$env:AGENT_PLATFORM_DATABASE_URL = "postgresql+psycopg://USER:PASSWORD@localhost:5432/agent_platform"
+```
+
+Install the PostgreSQL driver with the project dependencies:
+
+```bash
+python -m pip install -e ".[dev]"
+```
+
+The repository creates its tables on startup. Persistent storage allows completed execution history to be retrieved after recreating the service or restarting the API. It does not automatically resume in-flight workflows after a process restart; queued or running records remain available for inspection.
+
+## License
+
+MIT
