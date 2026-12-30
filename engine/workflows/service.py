@@ -576,7 +576,7 @@ class WorkflowExecutionService:
             recovery_error = exc if isinstance(exc, ToolTranscriptRecoveryError) else exc.__cause__
             lease_error = (
                 recovery_error
-                if isinstance(recovery_error, (ToolTranscriptRecoveryError, ToolInvocationRecoveryError))
+                if isinstance(recovery_error, (ToolTranscriptRecoveryError, ToolInvocationRecoveryError, ValueError))
                 and "worker lease" in str(recovery_error).lower()
                 else None
             )
