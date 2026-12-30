@@ -213,3 +213,43 @@ def test_execution_lease_is_exclusive_renewable_and_reclaimable(tmp_path):
 
     first.engine.dispose()
     second.engine.dispose()
+
+
+def test_execution_cancel_request_is_durable_and_only_applies_to_active_runs(tmp_path):
+    from datetime import datetime, timezone
+
+    from engine.persistence import WorkflowRepository
+    from engine.workflows.service import ExecutionSnapshot
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'cancel-request.db'}")
+    started = datetime.now(timezone.utc)
+    repository.save_execution(
+        ExecutionSnapshot(
+            execution_id="cancel-run",
+            workflow_name="Cancellation",
+            status="running",
+            task="Cancel me.",
+            started_at=started,
+            finished_at=None,
+        ),
+        {"name": "Cancellation", "agents": []},
+        owner_id="owner",
+    )
+
+    assert repository.request_execution_cancel("cancel-run") is True
+    assert repository.is_execution_cancel_requested("cancel-run") is True
+
+    repository.save_execution(
+        ExecutionSnapshot(
+            execution_id="cancel-run",
+            workflow_name="Cancellation",
+            status="completed",
+            task="Cancel me.",
+            started_at=started,
+            finished_at=datetime.now(timezone.utc),
+        ),
+        {"name": "Cancellation", "agents": []},
+        owner_id="owner",
+    )
+    assert repository.request_execution_cancel("cancel-run") is False
+    repository.engine.dispose()
