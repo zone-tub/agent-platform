@@ -31,8 +31,11 @@ class _PendingApproval:
 class ApprovalManager:
     """Coordinate explicit human decisions for sensitive tool calls."""
 
-    def __init__(self, repository=None):
+    def __init__(self, repository=None, *, poll_interval_seconds: float = 0.2):
+        if poll_interval_seconds <= 0:
+            raise ValueError("poll_interval_seconds must be positive.")
         self.repository = repository
+        self.poll_interval_seconds = poll_interval_seconds
         self._requests: dict[str, _PendingApproval] = {}
         self._by_execution: dict[str, list[str]] = {}
         if self.repository is not None:
@@ -68,24 +71,42 @@ class ApprovalManager:
         try:
             if on_created is not None:
                 await on_created(request)
-            return await future
+            while True:
+                try:
+                    return await asyncio.wait_for(
+                        asyncio.shield(future),
+                        timeout=self.poll_interval_seconds,
+                    )
+                except asyncio.TimeoutError:
+                    if self.repository is None:
+                        continue
+                    latest = self.get(approval_id)
+                    if latest is not None and latest.status != "pending":
+                        pending = self._requests.get(approval_id)
+                        if pending is not None:
+                            pending.request = latest
+                        if not future.done():
+                            future.set_result(latest.status == "approved")
         except asyncio.CancelledError:
-            pending = self._requests.get(approval_id)
-            if pending is not None and pending.request.status == "pending":
-                pending.request = ApprovalRequest(
-                    approval_id=request.approval_id,
-                    execution_id=request.execution_id,
-                    agent_id=request.agent_id,
-                    tool_name=request.tool_name,
-                    arguments=request.arguments,
-                    status="cancelled",
-                    created_at=request.created_at,
-                    resolved_at=datetime.now(timezone.utc),
-                    call_index=request.call_index,
-                    arguments_fingerprint=request.arguments_fingerprint,
+            if self.repository is not None:
+                self.repository.resolve_approval(
+                    approval_id, False, status="cancelled"
                 )
-                if self.repository is not None:
-                    self.repository.save_approval(pending.request)
+            else:
+                pending = self._requests.get(approval_id)
+                if pending is not None and pending.request.status == "pending":
+                    pending.request = ApprovalRequest(
+                        approval_id=request.approval_id,
+                        execution_id=request.execution_id,
+                        agent_id=request.agent_id,
+                        tool_name=request.tool_name,
+                        arguments=request.arguments,
+                        status="cancelled",
+                        created_at=request.created_at,
+                        resolved_at=datetime.now(timezone.utc),
+                        call_index=request.call_index,
+                        arguments_fingerprint=request.arguments_fingerprint,
+                    )
             raise
         except Exception:
             self._requests.pop(approval_id, None)
@@ -138,6 +159,20 @@ class ApprovalManager:
     def decide(
         self, approval_id: str, approved: bool, *, decided_by: str | None = None
     ) -> ApprovalRequest | None:
+        if self.repository is not None:
+            record = self.repository.resolve_approval(
+                approval_id, approved, decided_by=decided_by
+            )
+            if record is None:
+                return None
+            updated = self._from_record(record)
+            pending = self._requests.get(approval_id)
+            if pending is not None:
+                pending.request = updated
+                if not pending.decision.done():
+                    pending.decision.set_result(approved)
+            return updated
+
         pending = self._requests.get(approval_id)
         if pending is None or pending.request.status != "pending":
             return None
@@ -155,8 +190,6 @@ class ApprovalManager:
             arguments_fingerprint=pending.request.arguments_fingerprint,
         )
         pending.request = updated
-        if self.repository is not None:
-            self.repository.save_approval(updated)
         if not pending.decision.done():
             pending.decision.set_result(approved)
         return updated
