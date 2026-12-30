@@ -523,3 +523,75 @@ def test_api_key_revocation_flag_must_be_boolean(revoked):
     token = "invalid-revocation-key-with-more-than-32-chars"
     with pytest.raises(ValueError):
         create_app(api_keys={token: {"subject": "user-1", "roles": [], "revoked": revoked}})
+
+
+
+@pytest.mark.asyncio
+async def test_admin_can_create_list_and_revoke_api_keys_without_restart():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    admin_key = "runtime-admin-key-with-more-than-32-characters"
+    app = create_app(
+        WorkflowExecutionService(type("Runner", (), {"run": lambda self, agent, context: None})()),
+        api_keys={
+            admin_key: {"subject": "platform-admin", "roles": ["admin"]},
+            "ordinary-user-key-with-more-than-32-characters": {"subject": "ordinary-user", "roles": []},
+        },
+    )
+    admin_headers = {"Authorization": f"Bearer {admin_key}"}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post(
+            "/admin/api-keys",
+            headers=admin_headers,
+            json={"subject": "new-worker", "roles": ["workflow-runner"]},
+        )
+        assert created.status_code == 201
+        payload = created.json()
+        issued_key = payload["api_key"]
+        key_id = payload["key_id"]
+
+        listed = await client.get("/admin/api-keys", headers=admin_headers)
+        assert listed.status_code == 200
+        assert any(item["key_id"] == key_id for item in listed.json())
+        assert all("api_key" not in item for item in listed.json())
+
+        accepted = await client.get(
+            "/workflows/runs", headers={"Authorization": f"Bearer {issued_key}"}
+        )
+        assert accepted.status_code == 200
+
+        revoked = await client.delete(f"/admin/api-keys/{key_id}", headers=admin_headers)
+        rejected = await client.get(
+            "/workflows/runs", headers={"Authorization": f"Bearer {issued_key}"}
+        )
+        assert revoked.status_code == 200
+        assert rejected.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_non_admin_cannot_manage_api_keys():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    token = "ordinary-key-cannot-manage-keys-32chars"
+    app = create_app(api_keys={token: {"subject": "ordinary-user", "roles": ["approver"]}})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/admin/api-keys", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_runtime_api_key_creation_validates_lifecycle_dates():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    token = "runtime-admin-validation-key-32chars-long"
+    app = create_app(api_keys={token: {"subject": "admin", "roles": ["admin"]}})
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/admin/api-keys",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"subject": "temporary", "roles": [], "expires_at": "2027-01-01T00:00:00"},
+        )
+    assert response.status_code == 422
