@@ -80,6 +80,12 @@ class ToolExecutor:
                     f"Execution of {call.tool_name!r} was not approved."
                 )
 
+        if tool.supports_idempotency and tool.idempotency_key_parameter in call.arguments:
+            raise ValueError(
+                f"Tool arguments must not supply reserved idempotency parameter "
+                f"{tool.idempotency_key_parameter!r}."
+            )
+
         invocation = None
         if tool.supports_idempotency and invocation_repository is None:
             raise ValueError(
@@ -122,12 +128,7 @@ class ToolExecutor:
 
         handler_arguments = dict(call.arguments)
         if tool.supports_idempotency:
-            key_parameter = tool.idempotency_key_parameter
-            if key_parameter in handler_arguments:
-                raise ValueError(
-                    f"Tool arguments must not supply reserved idempotency parameter {key_parameter!r}."
-                )
-            handler_arguments[key_parameter] = invocation["idempotency_key"]
+            handler_arguments[tool.idempotency_key_parameter] = invocation["idempotency_key"]
 
         try:
             output = tool.handler(**handler_arguments)
