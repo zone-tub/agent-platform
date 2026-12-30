@@ -58,10 +58,19 @@ class WorkflowDefinition:
         for index, agent in enumerate(self.agents):
             if agent.condition is None:
                 continue
-            if self.mode == WorkflowMode.PARALLEL:
-                raise WorkflowValidationError("Conditional agents require sequential workflow mode.")
             source_index = positions.get(agent.condition.source_agent_id)
-            if source_index is None or source_index >= index:
+            if self.mode == WorkflowMode.PARALLEL:
+                raise WorkflowValidationError("Conditional agents require sequential or graph workflow mode.")
+            if source_index is None:
+                raise WorkflowValidationError(
+                    f"Condition for agent {agent.id!r} references an unknown agent."
+                )
+            if self.mode == WorkflowMode.GRAPH:
+                if agent.condition.source_agent_id not in agent.depends_on:
+                    raise WorkflowValidationError(
+                        f"Condition source for agent {agent.id!r} must be listed in depends_on."
+                    )
+            elif source_index >= index:
                 raise WorkflowValidationError(
                     f"Condition for agent {agent.id!r} must reference an earlier agent."
                 )
