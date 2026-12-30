@@ -259,3 +259,61 @@ async def test_llm_runner_does_not_expose_unpermitted_agent_tool():
 
     with pytest.raises(PermissionError, match="no permitted registered tools"):
         await runner.run(agent, AgentContext("Search."))
+
+
+@pytest.mark.asyncio
+async def test_llm_runner_persists_tool_transcript_before_and_after_execution(tmp_path):
+    from engine.persistence import WorkflowRepository
+    from engine.providers.base import ProviderResponse, ProviderToolCall
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'runner-transcript.db'}")
+    observed = []
+
+    class ToolProvider:
+        def __init__(self):
+            self.round = 0
+
+        async def complete(self, **kwargs):
+            self.round += 1
+            if self.round == 1:
+                return ProviderResponse(tool_calls=(ProviderToolCall(
+                    id="provider-call-1",
+                    name="lookup",
+                    arguments={"query": "durability"},
+                ),))
+            return ProviderResponse(content="Found the result.")
+
+    def lookup(query):
+        transcript = repository.list_agent_transcript("run-1", "researcher", 0)
+        observed.append([item["message"]["role"] for item in transcript])
+        return {"result": query}
+
+    registry = ToolRegistry()
+    registry.register(Tool("lookup", "Look up information.", lookup))
+    permissions = ToolPermissions(frozenset({"lookup"}))
+    runner = LLMRunner(
+        ToolProvider(),
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    context = AgentContext("Research durability.")
+    context.state["tool_invocation_repository"] = repository
+    context.state["execution_id"] = "run-1"
+    context.state["_agent_attempt"] = 0
+
+    result = await runner.run(
+        Agent("researcher", "Researcher", "Use tools.", tools=("lookup",)),
+        context,
+    )
+
+    transcript = repository.list_agent_transcript("run-1", "researcher", 0)
+    assert result.output == "Found the result."
+    assert observed == [["user", "assistant"]]
+    assert [item["message"]["role"] for item in transcript] == [
+        "user", "assistant", "tool", "assistant"
+    ]
+    assert transcript[1]["message"]["tool_calls"][0]["function"]["name"] == "lookup"
+    assert "durability" in transcript[2]["message"]["content"]
