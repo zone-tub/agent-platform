@@ -107,6 +107,8 @@ async def test_graph_executor_runs_independent_agents_concurrently_then_dependen
             completed.append(agent.id)
             if agent.id == "writer":
                 assert set(context.state["agent_outputs"]) == {"research", "analysis"}
+                assert context.state["research"] == {"agent": "research"}
+                assert context.state["analysis"] == {"agent": "analysis"}
             return AgentResult(agent.id, {"agent": agent.id})
 
     agents = [
