@@ -111,10 +111,20 @@ class LLMRunner:
                     raise PermissionError(
                         f"Agent {agent.id!r} requested unavailable tool {call.name!r}."
                     )
+                invocation_indices = context.state.setdefault(
+                    "_tool_invocation_indices", {}
+                )
+                call_index = invocation_indices.get(agent.id, 0)
+                invocation_indices[agent.id] = call_index + 1
                 result = await self.tool_executor.execute(
                     agent_id=agent.id,
                     call=ToolCall(tool_name=call.name, arguments=call.arguments),
                     approval_handler=context.state.get("approval_handler"),
+                    invocation_repository=context.state.get(
+                        "tool_invocation_repository"
+                    ),
+                    execution_id=context.state.get("execution_id"),
+                    call_index=call_index,
                 )
                 messages.append({
                     "role": "tool",
