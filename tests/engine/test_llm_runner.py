@@ -652,7 +652,9 @@ async def test_crash_after_handler_before_result_persistence_blocks_non_idempote
     assert invocation["status"] == "running"
 
     repository.complete_tool_invocation = complete
-    with pytest.raises(ToolInvocationRecoveryError, match="no idempotency contract"):
+    from engine.agents.llm_runner import ToolTranscriptRecoveryError
+
+    with pytest.raises(ToolTranscriptRecoveryError, match="no idempotency contract"):
         await runner.run(
             Agent("worker", "Worker", "Perform it.", tools=("perform",)),
             make_context(),
