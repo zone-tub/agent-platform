@@ -48,6 +48,7 @@ class WorkflowExecutionRecord(Base):
     definition_json: Mapped[str] = mapped_column(Text, nullable=False)
     results_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     error: Mapped[str | None] = mapped_column(Text)
+    cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class WorkflowExecutionLeaseRecord(Base):
@@ -396,11 +397,35 @@ class WorkflowRepository:
                 ),
                 "error": snapshot.error,
             }
+            if snapshot.status == "queued":
+                values["cancel_requested_at"] = None
             if record is None:
                 session.add(WorkflowExecutionRecord(execution_id=snapshot.execution_id, **values))
             else:
                 for key, value in values.items():
                     setattr(record, key, value)
+
+    def request_execution_cancel(
+        self, execution_id: str, requested_at: datetime | None = None
+    ) -> bool:
+        timestamp = requested_at or datetime.now(timezone.utc)
+        with self.sessions.begin() as session:
+            result = session.execute(
+                update(WorkflowExecutionRecord)
+                .where(
+                    WorkflowExecutionRecord.execution_id == execution_id,
+                    WorkflowExecutionRecord.status.in_(
+                        ("queued", "running", "waiting_for_approval")
+                    ),
+                )
+                .values(cancel_requested_at=timestamp)
+            )
+            return result.rowcount == 1
+
+    def is_execution_cancel_requested(self, execution_id: str) -> bool:
+        with self.sessions() as session:
+            record = session.get(WorkflowExecutionRecord, execution_id)
+            return record is not None and record.cancel_requested_at is not None
 
     def acquire_execution_lease(
         self,
