@@ -531,15 +531,16 @@ class WorkflowRepository:
         self, worker_id: str, ttl_seconds: float, now: datetime | None = None
     ) -> int:
         timestamp = now or datetime.now(timezone.utc)
-        result = self.sessions.execute(
-            update(WorkflowAgentSlotRecord)
-            .where(WorkflowAgentSlotRecord.worker_id == worker_id)
-            .values(
-                heartbeat_at=timestamp,
-                expires_at=timestamp + timedelta(seconds=ttl_seconds),
+        with self.sessions.begin() as session:
+            result = session.execute(
+                update(WorkflowAgentSlotRecord)
+                .where(WorkflowAgentSlotRecord.worker_id == worker_id)
+                .values(
+                    heartbeat_at=timestamp,
+                    expires_at=timestamp + timedelta(seconds=ttl_seconds),
+                )
             )
-        )
-        return result.rowcount or 0
+            return result.rowcount or 0
 
     def release_agent_slot(self, slot_number: int, worker_id: str) -> bool:
         with self.sessions.begin() as session:
