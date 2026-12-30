@@ -367,8 +367,19 @@ class WorkflowRepository:
                 for item in records
             ]
 
-    def save_execution(self, snapshot: Any, definition: dict[str, Any], owner_id: str | None = None) -> None:
+    def save_execution(
+        self,
+        snapshot: Any,
+        definition: dict[str, Any],
+        owner_id: str | None = None,
+        *,
+        lease_worker_id: str | None = None,
+    ) -> None:
         with self.sessions.begin() as session:
+            if lease_worker_id is not None:
+                self._validate_execution_lease(
+                    session, snapshot.execution_id, lease_worker_id, datetime.now(timezone.utc)
+                )
             record = session.get(WorkflowExecutionRecord, snapshot.execution_id)
             values = {
                 "workflow_name": snapshot.workflow_name,
@@ -788,13 +799,10 @@ class WorkflowRepository:
             else lease.expires_at.astimezone(timezone.utc)
             if lease is not None else None
         )
-        execution = session.get(WorkflowExecutionRecord, execution_id)
         if (
             lease is None
             or lease.worker_id != worker_id
             or expires_at <= timestamp
-            or execution is None
-            or execution.status not in ("queued", "running", "waiting_for_approval")
         ):
             raise ValueError("Execution worker lease is not valid for this tool invocation.")
 
@@ -818,6 +826,9 @@ class WorkflowRepository:
                 self._validate_execution_lease(
                     session, record.execution_id, lease_worker_id, timestamp
                 )
+                execution = session.get(WorkflowExecutionRecord, record.execution_id)
+                if execution is None or execution.status not in ("queued", "running", "waiting_for_approval"):
+                    raise ValueError("Execution is not active for this tool invocation.")
             record.status = "running"
             record.attempt_count += 1
             record.started_at = timestamp
