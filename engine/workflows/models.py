@@ -27,6 +27,8 @@ class WorkflowDefinition:
             raise WorkflowValidationError("Agent IDs must be unique.")
 
         positions = {agent.id: index for index, agent in enumerate(self.agents)}
+        if self.mode == WorkflowMode.PARALLEL and any(agent.depends_on for agent in self.agents):
+            raise WorkflowValidationError("Agent dependencies require sequential or graph workflow mode.")
         known_ids = set(ids)
         for agent in self.agents:
             if len(agent.depends_on) != len(set(agent.depends_on)):
