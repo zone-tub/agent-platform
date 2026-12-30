@@ -305,7 +305,9 @@ class WorkflowExecutionService:
 
     async def _publish(self, record: _Execution, event: RuntimeEvent) -> None:
         record.events.append(event)
-        self.repository.save_event(record.snapshot.execution_id, event)
+        self.repository.save_event(
+            record.snapshot.execution_id, event, lease_worker_id=record.lease_worker_id
+        )
         for queue in tuple(record.subscribers):
             await queue.put(event)
 
@@ -488,7 +490,7 @@ class WorkflowExecutionService:
             self._global_semaphore,
             approval_handler,
             lambda result: self.repository.save_agent_checkpoint(
-                current.execution_id, result
+                current.execution_id, result, lease_worker_id=record.lease_worker_id
             ),
             self.repository,
             current.execution_id,
