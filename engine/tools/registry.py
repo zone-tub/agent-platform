@@ -10,6 +10,8 @@ class ToolRegistry:
     def register(self, tool: Tool) -> None:
         if not tool.name.strip():
             raise ValueError("Tool name must not be empty.")
+        if not isinstance(tool.contract_version, str) or not tool.contract_version.strip():
+            raise ValueError("Tool contract_version must be a non-empty string.")
         if tool.name in self._tools:
             raise ValueError(f"Tool {tool.name!r} is already registered.")
         if not isinstance(tool.supports_idempotency, bool):
