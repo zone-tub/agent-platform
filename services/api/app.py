@@ -356,6 +356,7 @@ def create_app(
                 "status": item.status,
                 "created_at": item.created_at.isoformat(),
                 "resolved_at": item.resolved_at.isoformat() if item.resolved_at else None,
+                "decided_by": item.decided_by,
             }
             for item in visible
         ]
