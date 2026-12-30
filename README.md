@@ -237,7 +237,7 @@ Sensitive tools move the workflow into `waiting_for_approval` while a human revi
 
 Send keys with the standard `Authorization: Bearer <api-key>` header. The server compares supplied keys in constant time and does not return them. Use a secret manager or protected environment configuration; never commit real keys.
 
-Each API-key principal may optionally include `not_before` and `expires_at` ISO 8601 timestamps. Both must include a timezone (UTC is recommended); a trailing `Z` is accepted. A key is rejected with HTTP 401 before its activation time and at or after its expiry time. If both are supplied, `not_before` must be earlier than `expires_at`. Malformed, timezone-naive, or null lifecycle timestamps are rejected when the application starts. Keys without either field remain active without a scheduled expiry. For example:
+Each API-key principal may optionally include `not_before` and `expires_at` ISO 8601 timestamps. Both must include a timezone (UTC is recommended); a trailing `Z` is accepted. A key is rejected with HTTP 401 before its activation time and at or after its expiry time. If both are supplied, `not_before` must be earlier than `expires_at`. Malformed, timezone-naive, or null lifecycle timestamps are rejected when the application starts. Keys without either field remain active without a scheduled expiry. A principal may also set `"revoked": true` to disable a key immediately after the next API restart; the value must be a JSON boolean. Revoked keys are rejected with HTTP 401 even if their validity window has not ended. To rotate a key safely, add the replacement key first, deploy/restart so both keys are accepted, update clients to use the replacement, then mark the old key revoked (or remove it) and restart again. This overlap avoids an outage while clients migrate. For example:
 
 ```json
 {
@@ -245,7 +245,8 @@ Each API-key principal may optionally include `not_before` and `expires_at` ISO 
     "subject": "temporary-reviewer",
     "roles": ["approver"],
     "not_before": "2027-01-01T00:00:00Z",
-    "expires_at": "2027-06-30T23:59:59Z"
+    "expires_at": "2027-06-30T23:59:59Z",
+    "revoked": false
   }
 }
 ```
