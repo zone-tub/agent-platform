@@ -200,15 +200,24 @@ def create_app(
     application.state.approval_redacted_fields = configured_redacted_fields
 
     def authenticate_api_key(provided: str | None) -> dict[str, Any]:
-        if not application.state.api_key_records:
-            raise HTTPException(status_code=503, detail="API-key authentication is not configured.")
         if not provided or not provided.startswith("Bearer "):
             raise HTTPException(status_code=401, detail="A Bearer API key is required.")
         candidate_digest = hashlib.sha256(provided[7:].encode("utf-8")).hexdigest()
-        matched = None
-        for record in application.state.api_key_records.values():
-            if hmac.compare_digest(candidate_digest, record["token_digest"]):
-                matched = record
+        repository = application.state.api_key_repository
+        if repository is not None:
+            matched = repository.get_api_key_by_digest(candidate_digest)
+            if matched is not None:
+                application.state.api_key_records[matched["key_id"]] = matched
+        else:
+            if not application.state.api_key_records:
+                raise HTTPException(status_code=503, detail="API-key authentication is not configured.")
+            matched = next(
+                (
+                    record for record in application.state.api_key_records.values()
+                    if hmac.compare_digest(candidate_digest, record["token_digest"])
+                ),
+                None,
+            )
         if matched is None or matched["revoked"]:
             raise HTTPException(status_code=401, detail="Invalid or inactive API key.")
         now = datetime.now(timezone.utc)
