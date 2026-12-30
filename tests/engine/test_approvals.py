@@ -834,7 +834,6 @@ async def test_approval_decision_from_another_manager_process_is_observed_by_wai
     ) is True
 
     worker_manager = ApprovalManager(repository, poll_interval_seconds=0.01)
-    api_manager = ApprovalManager(repository, poll_interval_seconds=0.01)
     waiting = asyncio.create_task(
         worker_manager.request(
             execution_id, "publisher", "publish", {"title": "Report"}
@@ -847,6 +846,9 @@ async def test_approval_decision_from_another_manager_process_is_observed_by_wai
         await asyncio.sleep(0.005)
 
     assert len(requests) == 1
+    # A second API process must not interrupt an approval while the owning worker lease is live.
+    api_manager = ApprovalManager(repository, poll_interval_seconds=0.01)
+    assert api_manager.get(requests[0].approval_id).status == "pending"
     decision = api_manager.decide(
         requests[0].approval_id, True, decided_by="remote-reviewer"
     )
