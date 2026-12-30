@@ -172,6 +172,7 @@ def test_idempotent_tool_registration_requires_valid_handler_key_parameter():
             "publish", "Publish.", lambda document_id: document_id,
             supports_idempotency=True,
             idempotency_key_parameter="request_key",
+            idempotency_retention_seconds=3600,
         ))
 
     with pytest.raises(ValueError, match="requires supports_idempotency"):
@@ -187,5 +188,6 @@ def test_idempotent_tool_registration_accepts_keyword_handler_parameter():
         "publish", "Publish.", lambda document_id, *, request_key: document_id,
         supports_idempotency=True,
         idempotency_key_parameter="request_key",
+        idempotency_retention_seconds=3600,
     ))
     assert registry.get("publish").supports_idempotency is True
