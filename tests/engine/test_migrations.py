@@ -81,3 +81,65 @@ def test_approval_migration_adds_expected_columns(tmp_path):
         )
     finally:
         engine.dispose()
+
+def test_legacy_workflow_version_ownership_is_backfilled_only_when_unambiguous(tmp_path):
+    from datetime import datetime, timezone
+    from sqlalchemy import text
+
+    database_url = f"sqlite:///{tmp_path / 'legacy-version-owners.db'}"
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+    command.upgrade(config, "0006_api_key_events")
+
+    engine = create_engine(database_url)
+    try:
+        now = datetime.now(timezone.utc).isoformat()
+        with engine.begin() as connection:
+            for name in ("Legacy unique", "Legacy shared"):
+                connection.execute(
+                    text(
+                        "INSERT INTO workflow_definitions (name, definition_json, updated_at) "
+                        "VALUES (:name, :definition, :updated_at)"
+                    ),
+                    {"name": name, "definition": '{"name":"legacy"}', "updated_at": now},
+                )
+            executions = [
+                ("unique-a", "Legacy unique", "owner-a"),
+                ("shared-a", "Legacy shared", "owner-a"),
+                ("shared-b", "Legacy shared", "owner-b"),
+            ]
+            for execution_id, workflow_name, owner_id in executions:
+                connection.execute(
+                    text(
+                        "INSERT INTO workflow_executions "
+                        "(execution_id, workflow_name, status, task, started_at, "
+                        "definition_json, results_json, owner_id) "
+                        "VALUES (:execution_id, :workflow_name, 'completed', 'task', "
+                        ":started_at, '{}', '[]', :owner_id)"
+                    ),
+                    {
+                        "execution_id": execution_id,
+                        "workflow_name": workflow_name,
+                        "started_at": now,
+                        "owner_id": owner_id,
+                    },
+                )
+
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            unique_owner = connection.scalar(
+                text(
+                    "SELECT owner_id FROM workflow_definition_versions "
+                    "WHERE name = 'Legacy unique' AND version = 1"
+                )
+            )
+            ambiguous_owner = connection.scalar(
+                text(
+                    "SELECT owner_id FROM workflow_definition_versions "
+                    "WHERE name = 'Legacy shared' AND version = 1"
+                )
+            )
+        assert unique_owner == "owner-a"
+        assert ambiguous_owner is None
+    finally:
+        engine.dispose()

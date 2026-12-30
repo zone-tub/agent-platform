@@ -660,12 +660,8 @@ def create_app(
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
-        target = None
-        for execution in service.list_executions(200):
-            if any(item.approval_id == approval_id for item in (service.approvals(execution["execution_id"]) or ())):
-                target = next(item for item in service.approvals(execution["execution_id"]) or () if item.approval_id == approval_id)
-                break
-        if target is None:
+        target = service.get_approval(approval_id)
+        if target is None or target.status != "pending":
             raise HTTPException(status_code=404, detail="Pending approval not found or already decided.")
         require_execution_owner(service, target.execution_id, principal)
         require_tool_approval_role(principal, target.tool_name)

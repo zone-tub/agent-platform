@@ -336,6 +336,9 @@ class WorkflowExecutionService:
         finally:
             record.subscribers.discard(queue)
 
+    def get_approval(self, approval_id: str) -> ApprovalRequest | None:
+        return self.approval_manager.get(approval_id)
+
     def approvals(self, execution_id: str) -> tuple[ApprovalRequest, ...] | None:
         if self.get(execution_id) is None:
             return None
@@ -365,6 +368,7 @@ class WorkflowExecutionService:
                 record.snapshot = ExecutionSnapshot(
                     execution_id=active.execution_id,
                     workflow_name=active.workflow_name,
+                    workflow_version=active.workflow_version,
                     status="running",
                     task=active.task,
                     started_at=active.started_at,

@@ -776,3 +776,29 @@ async def test_api_key_changes_propagate_between_app_instances(tmp_path):
         assert rejected.status_code == 401
 
     repository.engine.dispose()
+
+@pytest.mark.asyncio
+async def test_approval_manager_can_retrieve_a_request_by_id(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'approval-lookup.db'}")
+    manager = ApprovalManager(repository)
+    waiting = asyncio.create_task(
+        manager.request("lookup-run", "worker", "publish", {"item": "report"})
+    )
+    for _ in range(100):
+        requests = manager.list_for_execution("lookup-run")
+        if requests:
+            break
+        await asyncio.sleep(0.005)
+
+    assert len(requests) == 1
+    approval_id = requests[0].approval_id
+    retrieved = manager.get(approval_id)
+    assert retrieved is not None
+    assert retrieved.status == "pending"
+    assert retrieved.execution_id == "lookup-run"
+
+    decision = manager.decide(approval_id, True, decided_by="reviewer")
+    assert decision is not None
+    assert await waiting is True

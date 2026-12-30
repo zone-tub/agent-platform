@@ -932,3 +932,50 @@ async def test_workflow_version_api_is_owner_scoped(tmp_path):
     assert a_detail.status_code == 200
     assert a_detail.json()["definition"]["agents"][0]["instructions"] == "A's private definition"
     assert b_cannot_read_a.status_code == 404
+
+@pytest.mark.asyncio
+async def test_approval_resume_preserves_workflow_version(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    class ApprovalRunner:
+        async def run(self, agent, context):
+            if context.task == "wait for approval":
+                await context.state["approval_handler"](
+                    agent.id, "publish", {"document": "report"}
+                )
+            return AgentResult(agent.id, "published")
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'approval-version.db'}")
+    service = WorkflowExecutionService(ApprovalRunner(), repository=repository)
+    definition = WorkflowDefinition(
+        name="Approval version history",
+        agents=(Agent("publisher", "Publisher", "Publish the report"),),
+    )
+
+    first_id = await service.start(definition, "no approval required")
+    for _ in range(100):
+        if service.get(first_id).status == "completed":
+            break
+        await asyncio.sleep(0.005)
+    assert service.get(first_id).workflow_version == 1
+
+    second_id = await service.start(definition, "wait for approval")
+    for _ in range(100):
+        approvals = service.approvals(second_id) or ()
+        if approvals and approvals[0].status == "pending":
+            break
+        await asyncio.sleep(0.005)
+    assert service.get(second_id).status == "waiting_for_approval"
+
+    approval = approvals[0]
+    decided = await service.decide_approval(approval.approval_id, True, decided_by="reviewer")
+    assert decided is not None
+    assert service.get(second_id).workflow_version == 2
+    assert repository.get_execution(second_id)["workflow_version"] == 2
+
+    for _ in range(100):
+        if service.get(second_id).status == "completed":
+            break
+        await asyncio.sleep(0.005)
+    assert service.get(second_id).status == "completed"
+    assert service.get(second_id).workflow_version == 2

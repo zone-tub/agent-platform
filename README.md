@@ -1,8 +1,8 @@
 # Agent Platform
 
-An open-source platform for building, orchestrating, and deploying collaborative AI agents.
+An open-source platform for building and orchestrating collaborative AI agents.
 
-The project combines a visual workflow builder with a Python SDK and an extensible agent runtime.
+The project provides a Python workflow engine, a FastAPI interface, and an extensible agent runtime.
 
 ## Project principles
 
@@ -16,16 +16,17 @@ The project combines a visual workflow builder with a Python SDK and an extensib
 ## Repository layout
 
 ```text
-apps/web/              Visual workflow builder
-services/api/          FastAPI application
+.github/workflows/     GitHub Actions test workflow
+alembic/               Database migrations
 engine/agents/         Agent definitions and runners
 engine/execution/      Sequential, parallel, and dependency-graph execution strategies
 engine/workflows/      Workflow definitions and execution service
 engine/events/         Runtime events
 engine/providers/      Model provider integrations
 engine/tools/          Tool registry, permissions, and execution
+services/api/          FastAPI application
+examples/              Runnable API examples
 tests/                 Automated tests
-docs/                  Architecture and contributor docs
 ```
 
 ## Development
@@ -53,6 +54,15 @@ Install the project and development dependencies:
 ```bash
 python -m pip install -e ".[dev]"
 ```
+
+Configure at least one API key before calling protected endpoints. The server accepts a JSON object mapping each key (minimum 32 characters) to a subject and roles:
+
+```powershell
+$env:AGENT_PLATFORM_API_KEYS = '{"replace-with-a-long-random-key":{"subject":"local-user","roles":["user"]}}'
+$env:AGENT_PLATFORM_CLIENT_API_KEY = "replace-with-a-long-random-key"
+```
+
+Use the same key as the bearer token in API requests. Keep both values out of source control. The example client reads `AGENT_PLATFORM_CLIENT_API_KEY` and sends it as an Authorization header.
 
 Run the API:
 
@@ -132,7 +142,7 @@ Install the PostgreSQL driver with the project dependencies:
 python -m pip install -e ".[dev]"
 ```
 
-Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`, workflow ownership by `0003_execution_owner`, approval decision attribution by `0004_approval_decided_by`, persistent API-key records by `0005_api_keys`, API-key administration audit history by `0006_api_key_events`, immutable workflow-definition versions by `0007_workflow_versions`, and owner-scoped workflow version history by `0008_workflow_version_owner`. Apply migrations before starting the API or using a new database:
+Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`, workflow ownership by `0003_execution_owner`, approval decision attribution by `0004_approval_decided_by`, persistent API-key records by `0005_api_keys`, API-key administration audit history by `0006_api_key_events`, immutable workflow-definition versions by `0007_workflow_versions`, owner-scoped workflow version history by `0008_workflow_version_owner`, and safe legacy workflow-version owner backfill by `0009_backfill_workflow_version_owner`. Apply migrations before starting the API or using a new database:
 
 ```powershell
 python -m alembic upgrade head
@@ -150,7 +160,7 @@ After changing SQLAlchemy models, generate and review a migration with:
 python -m alembic revision --autogenerate -m "describe schema change"
 ```
 
-The repository retains SQLAlchemy `create_all` as a development bootstrap for backward compatibility; Alembic is the versioned schema-change path and should be run in deployment. For an existing database created before Alembic was introduced, back it up and mark the matching initial schema as applied once verified with `python -m alembic stamp 0001_initial` (do not run the initial upgrade against tables that already exist). Each time a workflow with an existing name is started, the repository stores a new immutable, incrementing definition version. Every execution stores its version number and its own definition snapshot, so later edits never rewrite the configuration associated with older runs. The run-detail endpoint returns that exact snapshot. Version-history and version-detail endpoints are scoped to the authenticated owner; users cannot inspect another owner’s saved definition even when workflow names collide. The current `workflow_definitions` table remains a latest-definition convenience record; historical versions are retained in `workflow_definition_versions`. Persistent storage allows completed execution history to be retrieved after recreating the service or restarting the API. It does not automatically resume in-flight workflows after a process restart: queued, running, and waiting-for-approval executions are marked `interrupted` with a finish timestamp and recovery error when a new service starts. Their pending approval records are also marked `interrupted`. This recovery assumes one active API process per database; do not run multiple workers against the same database without adding cross-process ownership/coordination.
+The repository retains SQLAlchemy `create_all` as a development bootstrap for backward compatibility; Alembic is the versioned schema-change path and should be run in deployment. For an existing database created before Alembic was introduced, back it up and mark the matching initial schema as applied once verified with `python -m alembic stamp 0001_initial` (do not run the initial upgrade against tables that already exist). Each time a workflow with an existing name is started, the repository stores a new immutable definition version. Version numbers increase globally per workflow name across owners, while version-history and version-detail access is scoped to the authenticated owner; this keeps the `(name, version)` database key unique even when different owners use the same workflow name. Every execution stores its version number and its own definition snapshot, so later edits never rewrite the configuration associated with older runs. The run-detail endpoint returns that exact snapshot. Users cannot inspect another owner’s saved definition even when workflow names collide. Migration `0009` assigns legacy versions to an owner only when matching execution history identifies exactly one distinct owner; ambiguous legacy versions remain unassigned and are not exposed through owner-scoped history. The current `workflow_definitions` table remains a latest-definition convenience record; historical versions are retained in `workflow_definition_versions`. Persistent storage allows completed execution history to be retrieved after recreating the service or restarting the API. It does not automatically resume in-flight workflows after a process restart: queued, running, and waiting-for-approval executions are marked `interrupted` with a finish timestamp and recovery error when a new service starts. Their pending approval records are also marked `interrupted`. This recovery assumes one active API process per database; do not run multiple workers against the same database without adding cross-process ownership/coordination.
 
 ## License
 
