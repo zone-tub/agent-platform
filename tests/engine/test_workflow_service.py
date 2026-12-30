@@ -839,3 +839,37 @@ async def test_workflow_api_requires_authentication_and_enforces_owner_isolation
     assert other_cancel.status_code == 404
     assert [item["execution_id"] for item in owner_history.json()] == [execution_id]
     assert other_history.json() == []
+
+
+
+@pytest.mark.asyncio
+async def test_workflow_versions_preserve_each_execution_definition(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'versions.db'}")
+    service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+    first = WorkflowDefinition(
+        name="Versioned pipeline",
+        agents=(Agent("researcher", "Researcher", "Original instructions"),),
+    )
+    first_id = await service.start(first, "Run one")
+    for _ in range(30):
+        if service.get(first_id).status == "completed":
+            break
+        await asyncio.sleep(0)
+
+    second = WorkflowDefinition(
+        name="Versioned pipeline",
+        agents=(Agent("researcher", "Researcher", "Updated instructions"),),
+    )
+    second_id = await service.start(second, "Run two")
+    for _ in range(30):
+        if service.get(second_id).status == "completed":
+            break
+        await asyncio.sleep(0)
+
+    assert service.get(first_id).workflow_version == 1
+    assert service.get(second_id).workflow_version == 2
+    assert service.definition_for_execution(first_id)["agents"][0]["instructions"] == "Original instructions"
+    assert service.definition_for_execution(second_id)["agents"][0]["instructions"] == "Updated instructions"
+    assert [item["version"] for item in repository.list_definition_versions("Versioned pipeline")] == [2, 1]
