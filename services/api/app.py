@@ -106,8 +106,13 @@ def create_app(
         if principal is None:
             raise HTTPException(status_code=401, detail="Invalid API key.")
         roles = set(principal["roles"])
-        if not ({"approver", "admin"} & roles):
-            raise HTTPException(status_code=403, detail="An approver role is required.")
+        configured_roles = {
+            role
+            for required_roles in application.state.tool_approval_roles.values()
+            for role in required_roles
+        }
+        if not ({"approver", "admin"} | configured_roles) & roles:
+            raise HTTPException(status_code=403, detail="An approval role is required.")
         return principal
 
     def require_tool_approval_role(principal: dict[str, Any], tool_name: str) -> None:
