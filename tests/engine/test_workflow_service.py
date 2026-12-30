@@ -2169,3 +2169,53 @@ async def test_api_recovery_loop_waits_for_a_live_lease_to_expire(tmp_path):
     finally:
         await app.router.shutdown()
         repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_recovery_can_reclaim_interrupted_run_from_same_service(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'same-service-recovery.db'}")
+    service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+    execution_id = await service.start(
+        WorkflowDefinition(
+            name="Same service recovery",
+            agents=(Agent("writer", "Writer", "Finish the report."),),
+        ),
+        "Finish the report",
+        owner_id="recovery-owner",
+    )
+    for _ in range(100):
+        if service.get(execution_id).status == "completed":
+            break
+        await asyncio.sleep(0.005)
+
+    completed = service.get(execution_id)
+    assert completed.status == "completed"
+    interrupted = ExecutionSnapshot(
+        execution_id=execution_id,
+        workflow_name=completed.workflow_name,
+        workflow_version=completed.workflow_version,
+        status="interrupted",
+        task=completed.task,
+        started_at=completed.started_at,
+        finished_at=completed.finished_at,
+        results=completed.results,
+        error="Worker lease was lost after checkpointing.",
+    )
+    record = service._executions[execution_id]
+    record.snapshot = interrupted
+    repository.save_execution(
+        interrupted,
+        record.definition_data,
+        owner_id="recovery-owner",
+    )
+
+    report = await service.recover_interrupted_executions()
+    assert report == {"resumed": [{"execution_id": execution_id}], "skipped": []}
+    for _ in range(100):
+        if service.get(execution_id).status == "completed":
+            break
+        await asyncio.sleep(0.005)
+    assert service.get(execution_id).status == "completed"
+    repository.engine.dispose()
