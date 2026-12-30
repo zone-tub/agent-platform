@@ -80,6 +80,7 @@ class ToolExecutor:
         invocation_repository=None,
         execution_id: str | None = None,
         call_index: int | None = None,
+        lease_worker_id: str | None = None,
     ) -> ToolResult:
         if not self.permissions.allows(call.tool_name):
             raise ToolPermissionError(
