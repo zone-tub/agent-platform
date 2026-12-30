@@ -292,6 +292,10 @@ class WorkflowExecutionService:
         persisted = self.repository.get_execution(execution_id)
         return self._snapshot_from_data(persisted) if persisted else None
 
+    def definition_for_execution(self, execution_id: str) -> dict[str, Any] | None:
+        persisted = self.repository.get_execution(execution_id)
+        return persisted.get("definition") if persisted is not None else None
+
     def events(self, execution_id: str, after: int = 0) -> tuple[RuntimeEvent, ...] | None:
         record = self._executions.get(execution_id)
         if record is not None:
