@@ -77,6 +77,17 @@ class ApiKeyRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class ApiKeyEventRecord(Base):
+    __tablename__ = "api_key_events"
+
+    event_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    key_id: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    actor_subject: Mapped[str] = mapped_column(String(255), nullable=False)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    details_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class WorkflowRepository:
     """SQLAlchemy-backed persistence for workflow definitions, runs, and events."""
 
@@ -141,6 +152,42 @@ class WorkflowRepository:
                 return False
             item.revoked = True
             return True
+
+    def add_api_key_event(
+        self, key_id: str, actor_subject: str, action: str, details: dict[str, Any]
+    ) -> None:
+        with self.sessions.begin() as session:
+            session.add(ApiKeyEventRecord(
+                event_id=uuid.uuid4().hex,
+                key_id=key_id,
+                actor_subject=actor_subject,
+                action=action,
+                details_json=json.dumps(details),
+                created_at=datetime.now(timezone.utc),
+            ))
+
+    def list_api_key_events(self, key_id: str) -> list[dict[str, Any]]:
+        with self.sessions() as session:
+            records = session.scalars(
+                select(ApiKeyEventRecord)
+                .where(ApiKeyEventRecord.key_id == key_id)
+                .order_by(ApiKeyEventRecord.created_at, ApiKeyEventRecord.event_id)
+            ).all()
+            return [
+                {
+                    "event_id": item.event_id,
+                    "key_id": item.key_id,
+                    "actor_subject": item.actor_subject,
+                    "action": item.action,
+                    "details": json.loads(item.details_json),
+                    "created_at": (
+                        item.created_at.replace(tzinfo=timezone.utc)
+                        if item.created_at.tzinfo is None
+                        else item.created_at.astimezone(timezone.utc)
+                    ).isoformat(),
+                }
+                for item in records
+            ]
 
     def save_definition(self, name: str, definition: dict[str, Any], updated_at: datetime) -> None:
         with self.sessions.begin() as session:
