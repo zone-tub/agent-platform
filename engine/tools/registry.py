@@ -18,6 +18,15 @@ class ToolRegistry:
                 raise ValueError(
                     "Idempotent tools must declare a non-empty idempotency_key_parameter."
                 )
+            retention = tool.idempotency_retention_seconds
+            if (
+                isinstance(retention, bool)
+                or not isinstance(retention, int)
+                or retention < 1
+            ):
+                raise ValueError(
+                    "Idempotent tools must declare a positive idempotency_retention_seconds."
+                )
             try:
                 signature = inspect.signature(tool.handler)
             except (TypeError, ValueError) as exc:
@@ -40,9 +49,12 @@ class ToolRegistry:
                 raise ValueError(
                     f"Idempotency-key parameter {parameter!r} must accept a keyword value."
                 )
-        elif tool.idempotency_key_parameter is not None:
+        elif (
+            tool.idempotency_key_parameter is not None
+            or tool.idempotency_retention_seconds is not None
+        ):
             raise ValueError(
-                "idempotency_key_parameter requires supports_idempotency=True."
+                "Idempotency parameters require supports_idempotency=True."
             )
         self._tools[tool.name] = tool
 
