@@ -93,7 +93,7 @@ def create_app(
         raise ValueError("Tool approval roles must map tool names to lists of role names.")
     application.state.tool_approval_roles = configured_tool_roles
 
-    def authenticate_approver(provided: str | None) -> dict[str, Any]:
+    def authenticate_api_key(provided: str | None) -> dict[str, Any]:
         if not application.state.api_keys:
             raise HTTPException(status_code=503, detail="Approval authentication is not configured.")
         if not provided or not provided.startswith("Bearer "):
@@ -105,6 +105,10 @@ def create_app(
                 principal = identity
         if principal is None:
             raise HTTPException(status_code=401, detail="Invalid API key.")
+        return principal
+
+    def authenticate_approver(provided: str | None) -> dict[str, Any]:
+        principal = authenticate_api_key(provided)
         roles = set(principal["roles"])
         configured_roles = {
             role
