@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from engine.agents.base import AgentResult, AgentRunner
 from engine.events import RuntimeEvent
-from engine.execution import ParallelExecutor, SequentialExecutor
+from engine.execution import GraphExecutor, ParallelExecutor, SequentialExecutor
 from engine.workflows.models import WorkflowDefinition, WorkflowMode
 from engine.persistence import WorkflowRepository
 
@@ -49,6 +49,7 @@ class WorkflowExecutionService:
                     "instructions": agent.instructions,
                     "model": agent.model,
                     "tools": list(agent.tools),
+                    "depends_on": list(agent.depends_on),
                     "max_retries": agent.max_retries,
                     "timeout_seconds": agent.timeout_seconds,
                     "condition": (
@@ -131,6 +132,8 @@ class WorkflowExecutionService:
         executor_type = (
             ParallelExecutor
             if definition.mode == WorkflowMode.PARALLEL
+            else GraphExecutor
+            if definition.mode == WorkflowMode.GRAPH
             else SequentialExecutor
         )
         try:
