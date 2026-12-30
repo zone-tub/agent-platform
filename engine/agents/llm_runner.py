@@ -1,15 +1,25 @@
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 from engine.agents.base import Agent, AgentContext, AgentResult
 from engine.providers.base import ModelProvider
-from engine.tools.executor import ToolExecutor
+from engine.tools.executor import (
+    ToolApprovalDenied,
+    ToolExecutor,
+    ToolInvocationRecoveryError,
+)
 from engine.tools.permissions import ToolPermissions
 from engine.tools.registry import ToolRegistry
 from engine.tools.types import ToolCall
 
 
+class ToolTranscriptRecoveryError(RuntimeError):
+    """Raised when a saved tool transcript cannot be resumed safely."""
+
+
 class LLMRunner:
+    supports_tool_transcript_replay = True
     def __init__(
         self,
         provider: ModelProvider,
@@ -52,6 +62,192 @@ class LLMRunner:
             message,
         )
 
+    def validate_tool_resume(self, execution_id: str, agent: Agent, repository) -> bool:
+        """Validate persisted tool state before a workflow is queued for resume.
+
+        Returns True when this agent has a transcript that must be replayed.
+        A tool agent with no transcript and no invocation records has not issued
+        a durable tool call and can safely start normally.
+        """
+        if not hasattr(self.provider, "complete"):
+            raise ToolTranscriptRecoveryError(
+                "The configured model provider does not support tool-calling recovery."
+            )
+        try:
+            available = self._available_tools(agent)
+        except Exception as exc:
+            raise ToolTranscriptRecoveryError(
+                f"Agent {agent.id!r} no longer has its required tool configuration."
+            ) from exc
+        available_by_name = {tool.name: tool for tool in available}
+        if set(available_by_name) != set(agent.tools):
+            raise ToolTranscriptRecoveryError(
+                f"Agent {agent.id!r} has unavailable or unpermitted tools."
+            )
+
+        attempts = repository.list_agent_transcript_attempts(execution_id, agent.id)
+        invocations = repository.list_tool_invocations(execution_id, agent.id)
+        if not attempts:
+            if invocations:
+                raise ToolTranscriptRecoveryError(
+                    f"Agent {agent.id!r} has tool invocations but no saved model transcript."
+                )
+            return False
+        # Invocation positions currently identify an agent call sequence, not a
+        # retry attempt. Until the ledger is attempt-scoped, only one attempt is safe.
+        if attempts != (0,):
+            raise ToolTranscriptRecoveryError(
+                f"Agent {agent.id!r} has multiple or non-zero transcript attempts; "
+                "automatic recovery is not safe."
+            )
+
+        records = repository.list_agent_transcript(execution_id, agent.id, 0)
+        if not records or [item["sequence"] for item in records] != list(range(len(records))):
+            raise ToolTranscriptRecoveryError(
+                f"Agent {agent.id!r} has an incomplete or non-contiguous transcript."
+            )
+        if records[0]["message"].get("role") != "user":
+            raise ToolTranscriptRecoveryError(
+                f"Agent {agent.id!r} transcript does not start with its user message."
+            )
+
+        cursor = 1
+        call_index = 0
+        while cursor < len(records):
+            message = records[cursor]["message"]
+            if message.get("role") == "tool":
+                raise ToolTranscriptRecoveryError(
+                    "Saved transcript contains an unpaired tool result."
+                )
+            if message.get("role") != "assistant" or not message.get("tool_calls"):
+                cursor += 1
+                continue
+
+            cursor += 1
+            for saved_call in message["tool_calls"]:
+                function = saved_call.get("function", {})
+                tool_name = function.get("name")
+                tool = available_by_name.get(tool_name)
+                if tool is None:
+                    raise ToolTranscriptRecoveryError(
+                        f"Saved transcript requests unavailable tool {tool_name!r}."
+                    )
+                raw_arguments = function.get("arguments", "{}")
+                try:
+                    arguments = (
+                        json.loads(raw_arguments)
+                        if isinstance(raw_arguments, str)
+                        else raw_arguments
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise ToolTranscriptRecoveryError(
+                        "Saved transcript contains invalid tool-call arguments."
+                    ) from exc
+                if not isinstance(arguments, dict):
+                    raise ToolTranscriptRecoveryError(
+                        "Saved transcript tool-call arguments must be a JSON object."
+                    )
+
+                result_message = None
+                if cursor < len(records):
+                    candidate = records[cursor]["message"]
+                    if candidate.get("role") == "tool":
+                        if candidate.get("tool_call_id") != saved_call.get("id"):
+                            raise ToolTranscriptRecoveryError(
+                                "Saved transcript tool results are out of order."
+                            )
+                        result_message = candidate
+                        cursor += 1
+                    elif cursor < len(records):
+                        raise ToolTranscriptRecoveryError(
+                            "Saved transcript is missing a tool result before the next message."
+                        )
+
+                invocation = repository.get_tool_invocation_at_position(
+                    execution_id, agent.id, call_index
+                )
+                if invocation is None:
+                    if result_message is not None:
+                        raise ToolTranscriptRecoveryError(
+                            "Saved transcript contains a tool result without a durable invocation."
+                        )
+                else:
+                    fingerprint = self._arguments_fingerprint(arguments)
+                    if (
+                        invocation["tool_name"] != tool_name
+                        or invocation["arguments_fingerprint"] != fingerprint
+                    ):
+                        raise ToolTranscriptRecoveryError(
+                            "Saved tool call does not match its durable invocation identity."
+                        )
+                    if tool.requires_approval:
+                        approval_id = invocation.get("approval_id")
+                        approval = repository.get_approval(approval_id) if approval_id else None
+                        if approval is None or (
+                            approval["status"] != "approved"
+                            or approval["execution_id"] != execution_id
+                            or approval["agent_id"] != agent.id
+                            or approval["call_index"] != call_index
+                            or approval["tool_name"] != tool_name
+                            or approval["arguments_fingerprint"] != fingerprint
+                        ):
+                            raise ToolTranscriptRecoveryError(
+                                "Saved tool invocation has no matching approved authorization."
+                            )
+
+                    status = invocation["status"]
+                    if status == "succeeded":
+                        if result_message is not None and result_message.get("content") != json.dumps(
+                            invocation["output"], default=str
+                        ):
+                            raise ToolTranscriptRecoveryError(
+                                "Saved tool result differs from the durable invocation output."
+                            )
+                    elif status == "prepared":
+                        if result_message is not None:
+                            raise ToolTranscriptRecoveryError(
+                                "A prepared invocation cannot have a saved tool result."
+                            )
+                    elif status in ("running", "failed"):
+                        if result_message is not None:
+                            raise ToolTranscriptRecoveryError(
+                                "An uncertain invocation cannot have a saved tool result."
+                            )
+                        if (
+                            not tool.supports_idempotency
+                            or not invocation.get("idempotency_key")
+                        ):
+                            raise ToolTranscriptRecoveryError(
+                                "An uncertain non-idempotent invocation cannot be resumed safely."
+                            )
+                        age_seconds = (
+                            datetime.now(timezone.utc) - invocation["created_at"]
+                        ).total_seconds()
+                        if age_seconds >= tool.idempotency_retention_seconds:
+                            raise ToolTranscriptRecoveryError(
+                                "The tool invocation is outside its idempotency retention window."
+                            )
+                    else:
+                        raise ToolTranscriptRecoveryError(
+                            f"Unknown tool invocation status {status!r}."
+                        )
+                call_index += 1
+
+        invocation_indexes = [item["call_index"] for item in invocations]
+        if (
+            len(invocations) > call_index
+            or invocation_indexes != list(range(len(invocations)))
+        ):
+            raise ToolTranscriptRecoveryError(
+                "Tool invocation ledger contains records outside the saved call sequence."
+            )
+        return True
+
+    @staticmethod
+    def _arguments_fingerprint(arguments: dict[str, Any]) -> str:
+        from engine.tools.executor import arguments_fingerprint
+        return arguments_fingerprint(arguments)
+
     async def _restore_tool_transcript(
         self,
         agent: Agent,
@@ -62,7 +258,7 @@ class LLMRunner:
         repository = context.state.get("tool_invocation_repository")
         execution_id = context.state.get("execution_id")
         if repository is None or not execution_id:
-            raise RuntimeError(
+            raise ToolTranscriptRecoveryError(
                 "Transcript replay requires durable invocation persistence and an execution ID."
             )
         attempt_index = context.state.get(
@@ -72,13 +268,13 @@ class LLMRunner:
             execution_id, agent.id, attempt_index
         )
         if not records:
-            raise RuntimeError(
+            raise ToolTranscriptRecoveryError(
                 f"No saved transcript exists for agent {agent.id!r} attempt {attempt_index}."
             )
         if [item["sequence"] for item in records] != list(range(len(records))):
-            raise RuntimeError("Saved tool transcript has a sequence gap.")
+            raise ToolTranscriptRecoveryError("Saved tool transcript has a sequence gap.")
         if records[0]["message"] != initial_message:
-            raise RuntimeError(
+            raise ToolTranscriptRecoveryError(
                 "Saved tool transcript does not match the current agent input; refusing replay."
             )
 
@@ -95,7 +291,7 @@ class LLMRunner:
                     function = saved_call.get("function", {})
                     tool_name = function.get("name")
                     if not isinstance(tool_name, str) or tool_name not in available_names:
-                        raise PermissionError(
+                        raise ToolTranscriptRecoveryError(
                             f"Saved transcript requests unavailable tool {tool_name!r}."
                         )
                     raw_arguments = function.get("arguments", "{}")
@@ -106,11 +302,11 @@ class LLMRunner:
                             else raw_arguments
                         )
                     except (TypeError, ValueError) as exc:
-                        raise RuntimeError(
+                        raise ToolTranscriptRecoveryError(
                             "Saved transcript contains invalid tool-call arguments."
                         ) from exc
                     if not isinstance(arguments, dict):
-                        raise RuntimeError(
+                        raise ToolTranscriptRecoveryError(
                             "Saved transcript tool-call arguments must be a JSON object."
                         )
 
@@ -120,20 +316,63 @@ class LLMRunner:
                             next_message.get("role") != "tool"
                             or next_message.get("tool_call_id") != saved_call.get("id")
                         ):
-                            raise RuntimeError(
+                            raise ToolTranscriptRecoveryError(
                                 "Saved transcript tool results are out of order; refusing replay."
+                            )
+                        invocation = repository.get_tool_invocation_at_position(
+                            execution_id, agent.id, call_index
+                        )
+                        if invocation is None:
+                            raise ToolTranscriptRecoveryError(
+                                "Saved transcript contains a tool result without a durable invocation."
+                            )
+                        if (
+                            invocation["tool_name"] != tool_name
+                            or invocation["arguments_fingerprint"]
+                            != self._arguments_fingerprint(arguments)
+                            or invocation["status"] != "succeeded"
+                        ):
+                            raise ToolTranscriptRecoveryError(
+                                "Saved tool result does not match a succeeded durable invocation."
+                            )
+                        tool = next(item for item in available if item.name == tool_name)
+                        if tool.requires_approval:
+                            approval = repository.get_approval(
+                                invocation.get("approval_id")
+                            ) if invocation.get("approval_id") else None
+                            if approval is None or (
+                                approval["status"] != "approved"
+                                or approval["execution_id"] != execution_id
+                                or approval["agent_id"] != agent.id
+                                or approval["call_index"] != call_index
+                                or approval["tool_name"] != tool_name
+                                or approval["arguments_fingerprint"]
+                                != invocation["arguments_fingerprint"]
+                            ):
+                                raise ToolTranscriptRecoveryError(
+                                    "Saved tool result has no matching approved authorization."
+                                )
+                        expected_content = json.dumps(invocation["output"], default=str)
+                        if next_message.get("content") != expected_content:
+                            raise ToolTranscriptRecoveryError(
+                                "Saved tool result content differs from the durable invocation output."
                             )
                         messages.append(next_message)
                         cursor += 1
                     else:
-                        result = await self.tool_executor.execute(
-                            agent_id=agent.id,
-                            call=ToolCall(tool_name=tool_name, arguments=arguments),
-                            approval_handler=context.state.get("approval_handler"),
-                            invocation_repository=repository,
-                            execution_id=execution_id,
-                            call_index=call_index,
-                        )
+                        try:
+                            result = await self.tool_executor.execute(
+                                agent_id=agent.id,
+                                call=ToolCall(tool_name=tool_name, arguments=arguments),
+                                approval_handler=context.state.get("approval_handler"),
+                                invocation_repository=repository,
+                                execution_id=execution_id,
+                                call_index=call_index,
+                            )
+                        except (ToolInvocationRecoveryError, ToolApprovalDenied, ValueError) as exc:
+                            raise ToolTranscriptRecoveryError(
+                                f"Saved tool call at position {call_index} cannot be reconciled safely: {exc}"
+                            ) from exc
                         tool_message = {
                             "role": "tool",
                             "tool_call_id": saved_call.get("id"),
@@ -152,7 +391,7 @@ class LLMRunner:
                 continue
 
             if message.get("role") == "tool":
-                raise RuntimeError(
+                raise ToolTranscriptRecoveryError(
                     "Saved transcript contains an unpaired tool result; refusing replay."
                 )
             messages.append(message)

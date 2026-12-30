@@ -11,6 +11,7 @@ from engine.workflows.models import WorkflowDefinition, WorkflowMode
 from engine.persistence import WorkflowRepository
 from engine.tools.approvals import ApprovalManager, ApprovalRequest
 from engine.tools.executor import arguments_fingerprint
+from engine.agents.llm_runner import ToolTranscriptRecoveryError
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +35,7 @@ class _Execution:
     task_handle: asyncio.Task[None] | None = None
     definition_data: dict[str, Any] = field(default_factory=dict)
     owner_id: str | None = None
+    resume_tool_agents: frozenset[str] = frozenset()
 
 
 class _ConcurrencyLimitedRunner:
@@ -46,6 +48,7 @@ class _ConcurrencyLimitedRunner:
         checkpoint_handler,
         invocation_repository,
         execution_id: str,
+        resume_tool_agents: frozenset[str] = frozenset(),
     ):
         self.runner = runner
         self.semaphore = asyncio.Semaphore(limit)
@@ -54,6 +57,7 @@ class _ConcurrencyLimitedRunner:
         self.checkpoint_handler = checkpoint_handler
         self.invocation_repository = invocation_repository
         self.execution_id = execution_id
+        self.resume_tool_agents = resume_tool_agents
 
     async def run(self, agent, context):
         async with self.global_semaphore:
@@ -61,6 +65,9 @@ class _ConcurrencyLimitedRunner:
                 context.state["approval_handler"] = self.approval_handler
                 context.state["tool_invocation_repository"] = self.invocation_repository
                 context.state["execution_id"] = self.execution_id
+                if agent.id in self.resume_tool_agents:
+                    context.state["resume_tool_transcript"] = True
+                    context.state["resume_agent_attempt"] = 0
                 result = await self.runner.run(agent, context)
                 # Do not checkpoint a malformed result; the executor will report it.
                 if result.agent_id == agent.id:
@@ -165,7 +172,7 @@ class WorkflowExecutionService:
         )
 
     async def resume(self, execution_id: str, *, owner_id: str | None = None) -> bool:
-        """Resume an interrupted workflow that has no external tool side effects."""
+        """Resume an interrupted workflow only after strict recovery validation."""
         if execution_id in self._executions:
             return False
         persisted = self.repository.get_execution(execution_id)
@@ -176,18 +183,28 @@ class WorkflowExecutionService:
 
         definition_data = persisted["definition"]
         definition = self._definition_from_data(definition_data)
-        # Replaying a tool-calling agent can repeat an external side effect if the
-        # process died after the tool ran but before its agent checkpoint committed.
-        if any(agent.tools for agent in definition.agents):
-            raise ValueError(
-                "This workflow contains tool-calling agents and cannot be safely resumed yet."
-            )
-
         checkpoints = self.repository.get_agent_checkpoints(execution_id)
         checkpoint_results = tuple(
             AgentResult(item["agent_id"], item["output"], item["usage"])
             for item in checkpoints
         )
+        checkpointed_agents = {item.agent_id for item in checkpoint_results}
+        resume_tool_agents: set[str] = set()
+        for agent in definition.agents:
+            if not agent.tools or agent.id in checkpointed_agents:
+                continue
+            validator = getattr(self.runner, "validate_tool_resume", None)
+            if not callable(validator):
+                raise ValueError(
+                    "This runner does not support strict tool transcript recovery."
+                )
+            try:
+                if validator(execution_id, agent, self.repository):
+                    resume_tool_agents.add(agent.id)
+            except ToolTranscriptRecoveryError as exc:
+                raise ValueError(
+                    f"Tool-calling agent {agent.id!r} cannot be resumed safely: {exc}"
+                ) from exc
         known_agent_ids = {agent.id for agent in definition.agents}
         if any(item.agent_id not in known_agent_ids for item in checkpoint_results):
             raise ValueError("Stored checkpoints do not match the saved workflow definition.")
@@ -206,6 +223,7 @@ class WorkflowExecutionService:
             snapshot=snapshot,
             definition_data=definition_data,
             owner_id=persisted["owner_id"],
+            resume_tool_agents=frozenset(resume_tool_agents),
         )
         self._executions[execution_id] = record
         self.repository.save_execution(snapshot, definition_data, persisted["owner_id"])
@@ -336,6 +354,7 @@ class WorkflowExecutionService:
             ),
             self.repository,
             current.execution_id,
+            record.resume_tool_agents,
         )
         try:
             execution = executor_type(limited_runner, on_event).run(
@@ -390,17 +409,44 @@ class WorkflowExecutionService:
             )
             self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
             raise
-        except Exception as exc:
+        except ToolTranscriptRecoveryError as exc:
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
                 workflow_version=current.workflow_version,
-                status="failed",
+                status="interrupted",
                 task=task,
                 started_at=current.started_at,
-                finished_at=datetime.now(timezone.utc),
+                finished_at=None,
+                results=current.results,
                 error=str(exc),
             )
+            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+        except Exception as exc:
+            recovery_error = exc if isinstance(exc, ToolTranscriptRecoveryError) else exc.__cause__
+            if isinstance(recovery_error, ToolTranscriptRecoveryError):
+                record.snapshot = ExecutionSnapshot(
+                    execution_id=current.execution_id,
+                    workflow_name=current.workflow_name,
+                    workflow_version=current.workflow_version,
+                    status="interrupted",
+                    task=task,
+                    started_at=current.started_at,
+                    finished_at=None,
+                    results=current.results,
+                    error=str(recovery_error),
+                )
+            else:
+                record.snapshot = ExecutionSnapshot(
+                    execution_id=current.execution_id,
+                    workflow_name=current.workflow_name,
+                    workflow_version=current.workflow_version,
+                    status="failed",
+                    task=task,
+                    started_at=current.started_at,
+                    finished_at=datetime.now(timezone.utc),
+                    error=str(exc),
+                )
             self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
         finally:
             for queue in tuple(record.subscribers):

@@ -84,6 +84,23 @@ class ToolExecutor:
                     raise ToolInvocationRecoveryError(
                         "Saved tool invocation does not match the replayed tool name and arguments."
                     )
+                approval_id = existing_invocation.get("approval_id")
+                if tool.requires_approval:
+                    approval = (
+                        invocation_repository.get_approval(approval_id)
+                        if approval_id else None
+                    )
+                    if approval is None or (
+                        approval["status"] != "approved"
+                        or approval["execution_id"] != execution_id
+                        or approval["agent_id"] != agent_id
+                        or approval["call_index"] != call_index
+                        or approval["tool_name"] != call.tool_name
+                        or approval["arguments_fingerprint"] != expected_fingerprint
+                    ):
+                        raise ToolApprovalDenied(
+                            "Saved tool invocation has no matching approved authorization."
+                        )
                 if existing_invocation["status"] == "succeeded":
                     return ToolResult(
                         tool_name=call.tool_name,
@@ -98,11 +115,6 @@ class ToolExecutor:
                         f"Tool invocation {existing_invocation['invocation_id']} {detail}; "
                         "its external outcome is unknown and the registered tool has no "
                         "idempotency contract, so it will not be replayed."
-                    )
-                approval_id = existing_invocation.get("approval_id")
-                if tool.requires_approval and not approval_id:
-                    raise ToolApprovalDenied(
-                        "Saved approved tool invocation has no linked approval record."
                     )
 
         if tool.requires_approval and existing_invocation is None:

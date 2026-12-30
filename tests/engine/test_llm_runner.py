@@ -652,7 +652,9 @@ async def test_crash_after_handler_before_result_persistence_blocks_non_idempote
     assert invocation["status"] == "running"
 
     repository.complete_tool_invocation = complete
-    with pytest.raises(ToolInvocationRecoveryError, match="no idempotency contract"):
+    from engine.agents.llm_runner import ToolTranscriptRecoveryError
+
+    with pytest.raises(ToolTranscriptRecoveryError, match="no idempotency contract"):
         await runner.run(
             Agent("worker", "Worker", "Perform it.", tools=("perform",)),
             make_context(),
@@ -740,4 +742,261 @@ async def test_crash_after_idempotent_side_effect_retries_with_same_key(tmp_path
     invocation = repository.list_tool_invocations("crash-idempotent", "publisher")[0]
     assert invocation["status"] == "succeeded"
     assert invocation["attempt_count"] == 2
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_llm_runner_rejects_saved_tool_result_without_invocation_record(tmp_path):
+    from engine.persistence import WorkflowRepository
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'orphan-tool-result.db'}")
+    task = "Verify the saved tool result."
+    _saved_tool_call_transcript(
+        repository, "orphan-result", "worker", task,
+        "lookup", {"query": "verified"},
+    )
+    repository.append_agent_transcript_message(
+        "orphan-result",
+        "worker",
+        0,
+        2,
+        {
+            "role": "tool",
+            "tool_call_id": "crash-call-1",
+            "content": '{"result": "claimed"}',
+        },
+    )
+
+    class NeverCalledProvider:
+        async def complete(self, **kwargs):
+            raise AssertionError("An orphaned tool result must fail before model continuation.")
+
+    registry = ToolRegistry()
+    registry.register(Tool("lookup", "Lookup.", lambda query: {"result": query}))
+    permissions = ToolPermissions(frozenset({"lookup"}))
+    runner = LLMRunner(
+        NeverCalledProvider(),
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    context = AgentContext(task)
+    context.state.update({
+        "tool_invocation_repository": repository,
+        "execution_id": "orphan-result",
+        "_agent_attempt": 0,
+        "resume_tool_transcript": True,
+    })
+
+    with pytest.raises(RuntimeError, match="without a durable invocation"):
+        await runner.run(
+            Agent("worker", "Worker", "Verify.", tools=("lookup",)),
+            context,
+        )
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_llm_runner_accepts_saved_tool_result_only_when_ledger_matches(tmp_path):
+    import json
+
+    from engine.persistence import WorkflowRepository
+    from engine.providers.base import ProviderResponse
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'verified-tool-result.db'}")
+    execution_id = "verified-result"
+    agent_id = "worker"
+    task = "Verify the saved tool result."
+    arguments = {"query": "verified"}
+    _saved_tool_call_transcript(
+        repository, execution_id, agent_id, task, "lookup", arguments
+    )
+    prepared = repository.prepare_tool_invocation(
+        execution_id,
+        agent_id,
+        0,
+        "lookup",
+        arguments_fingerprint(arguments),
+        idempotency_key=invocation_idempotency_key(execution_id, agent_id, 0),
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+    repository.complete_tool_invocation(
+        prepared["invocation_id"], {"result": "verified"}
+    )
+    repository.append_agent_transcript_message(
+        execution_id,
+        agent_id,
+        0,
+        2,
+        {
+            "role": "tool",
+            "tool_call_id": "crash-call-1",
+            "content": json.dumps({"result": "verified"}),
+        },
+    )
+
+    class Provider:
+        async def complete(self, *, messages, **kwargs):
+            assert messages[-1]["role"] == "tool"
+            return ProviderResponse(content="Transcript verified.")
+
+    handler_calls = []
+    registry = ToolRegistry()
+    registry.register(
+        Tool("lookup", "Lookup.", lambda query: handler_calls.append(query))
+    )
+    permissions = ToolPermissions(frozenset({"lookup"}))
+    runner = LLMRunner(
+        Provider(),
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    context = AgentContext(task)
+    context.state.update({
+        "tool_invocation_repository": repository,
+        "execution_id": execution_id,
+        "_agent_attempt": 0,
+        "resume_tool_transcript": True,
+    })
+
+    result = await runner.run(
+        Agent(agent_id, "Worker", "Verify.", tools=("lookup",)),
+        context,
+    )
+
+    assert result.output == "Transcript verified."
+    assert handler_calls == []
+    repository.engine.dispose()
+
+
+def test_tool_resume_preflight_rejects_uncertain_non_idempotent_invocation(tmp_path):
+    from engine.agents.llm_runner import ToolTranscriptRecoveryError
+    from engine.persistence import WorkflowRepository
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'preflight-non-idempotent.db'}")
+    _saved_tool_call_transcript(
+        repository, "preflight-non-idempotent", "worker", "Perform safely.",
+        "perform", {"value": "unknown"},
+    )
+    prepared = repository.prepare_tool_invocation(
+        "preflight-non-idempotent",
+        "worker",
+        0,
+        "perform",
+        arguments_fingerprint({"value": "unknown"}),
+        idempotency_key=invocation_idempotency_key(
+            "preflight-non-idempotent", "worker", 0
+        ),
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+
+    class Provider:
+        async def complete(self, **kwargs):
+            raise AssertionError("Preflight must not call the model.")
+
+    registry = ToolRegistry()
+    registry.register(Tool("perform", "Perform work.", lambda value: value))
+    permissions = ToolPermissions(frozenset({"perform"}))
+    runner = LLMRunner(
+        Provider(), "test-model", tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions), permissions=permissions,
+    )
+
+    with pytest.raises(ToolTranscriptRecoveryError, match="uncertain non-idempotent"):
+        runner.validate_tool_resume(
+            "preflight-non-idempotent",
+            Agent("worker", "Worker", "Perform.", tools=("perform",)),
+            repository,
+        )
+    repository.engine.dispose()
+
+
+def test_tool_resume_preflight_allows_uncertain_idempotent_invocation_within_ttl(tmp_path):
+    from engine.persistence import WorkflowRepository
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'preflight-idempotent.db'}")
+    execution_id = "preflight-idempotent"
+    arguments = {"document_id": "doc-9"}
+    _saved_tool_call_transcript(
+        repository, execution_id, "publisher", "Publish safely.",
+        "publish", arguments,
+    )
+    prepared = repository.prepare_tool_invocation(
+        execution_id,
+        "publisher",
+        0,
+        "publish",
+        arguments_fingerprint(arguments),
+        idempotency_key=invocation_idempotency_key(execution_id, "publisher", 0),
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+
+    class Provider:
+        async def complete(self, **kwargs):
+            raise AssertionError("Preflight must not call the model.")
+
+    registry = ToolRegistry()
+    registry.register(Tool(
+        "publish", "Publish.", lambda document_id, request_key: document_id,
+        supports_idempotency=True,
+        idempotency_key_parameter="request_key",
+        idempotency_retention_seconds=3600,
+    ))
+    permissions = ToolPermissions(frozenset({"publish"}))
+    runner = LLMRunner(
+        Provider(), "test-model", tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions), permissions=permissions,
+    )
+
+    assert runner.validate_tool_resume(
+        execution_id,
+        Agent("publisher", "Publisher", "Publish.", tools=("publish",)),
+        repository,
+    ) is True
+    repository.engine.dispose()
+
+
+def test_tool_resume_preflight_rejects_multiple_agent_attempts(tmp_path):
+    from engine.agents.llm_runner import ToolTranscriptRecoveryError
+    from engine.persistence import WorkflowRepository
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'preflight-attempts.db'}")
+    repository.append_agent_transcript_message(
+        "attempt-run", "worker", 0, 0,
+        {"role": "user", "content": "First attempt."},
+    )
+    repository.append_agent_transcript_message(
+        "attempt-run", "worker", 1, 0,
+        {"role": "user", "content": "Second attempt."},
+    )
+
+    class Provider:
+        async def complete(self, **kwargs):
+            raise AssertionError("Preflight must not call the model.")
+
+    registry = ToolRegistry()
+    registry.register(Tool("perform", "Perform.", lambda: "done"))
+    permissions = ToolPermissions(frozenset({"perform"}))
+    runner = LLMRunner(
+        Provider(), "test-model", tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions), permissions=permissions,
+    )
+
+    with pytest.raises(ToolTranscriptRecoveryError, match="multiple or non-zero"):
+        runner.validate_tool_resume(
+            "attempt-run",
+            Agent("worker", "Worker", "Perform.", tools=("perform",)),
+            repository,
+        )
     repository.engine.dispose()
