@@ -194,3 +194,84 @@ def test_repository_lists_execution_history(tmp_path):
     service = WorkflowExecutionService(RecordingRunner(), repository=repository)
     snapshot = service.list_executions()
     assert snapshot == []
+
+@pytest.mark.asyncio
+async def test_api_applies_agent_retry_settings_and_exposes_retry_events():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    class FlakyRunner:
+        def __init__(self):
+            self.calls = 0
+
+        async def run(self, agent: Agent, context: AgentContext) -> AgentResult:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("temporary provider failure")
+            return AgentResult(agent.id, {"status": "ok"})
+
+    runner = FlakyRunner()
+    service = WorkflowExecutionService(runner)
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(service)),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/workflows/runs",
+            json={
+                "name": "Retry integration",
+                "task": "Exercise API retry settings",
+                "agents": [{
+                    "id": "researcher",
+                    "name": "Researcher",
+                    "instructions": "Research",
+                    "max_retries": 1,
+                    "timeout_seconds": 2,
+                }],
+            },
+        )
+        assert response.status_code == 202
+        execution_id = response.json()["execution_id"]
+
+        for _ in range(50):
+            status_response = await client.get(f"/workflows/runs/{execution_id}")
+            if status_response.json()["status"] in {"completed", "failed"}:
+                break
+            await asyncio.sleep(0)
+
+        assert status_response.json()["status"] == "completed"
+        assert status_response.json()["results"] == [
+            {"agent_id": "researcher", "output": {"status": "ok"}}
+        ]
+        assert runner.calls == 2
+        assert any(
+            event.name == "agent.retrying"
+            for event in service.events(execution_id)
+        )
+
+
+@pytest.mark.asyncio
+async def test_api_rejects_non_positive_agent_timeout():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(WorkflowExecutionService(RecordingRunner()))),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/workflows/runs",
+            json={
+                "name": "Invalid timeout",
+                "task": "Validate request",
+                "agents": [{
+                    "id": "agent",
+                    "name": "Agent",
+                    "instructions": "Work",
+                    "timeout_seconds": 0,
+                }],
+            },
+        )
+
+    assert response.status_code == 422
+
