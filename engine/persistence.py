@@ -135,6 +135,8 @@ class ToolApprovalRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decided_by: Mapped[str | None] = mapped_column(String(255))
+    call_index: Mapped[int | None] = mapped_column(Integer)
+    arguments_fingerprint: Mapped[str | None] = mapped_column(String(64))
 
 
 class ApiKeyRecord(Base):
