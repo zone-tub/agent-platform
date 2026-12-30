@@ -167,6 +167,13 @@ def test_idempotent_tool_registration_requires_valid_handler_key_parameter():
             supports_idempotency=True,
         ))
 
+    with pytest.raises(ValueError, match="positive idempotency_retention_seconds"):
+        registry.register(Tool(
+            "publish", "Publish.", lambda document_id, request_key: document_id,
+            supports_idempotency=True,
+            idempotency_key_parameter="request_key",
+        ))
+
     with pytest.raises(ValueError, match="must accept the idempotency-key parameter"):
         registry.register(Tool(
             "publish", "Publish.", lambda document_id: document_id,
