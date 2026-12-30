@@ -1,0 +1,156 @@
+import asyncio
+
+import pytest
+
+from engine.agents import Agent, AgentResult
+from engine.tools.approvals import ApprovalManager
+from engine.workflows import WorkflowDefinition, WorkflowExecutionService
+
+
+@pytest.mark.asyncio
+async def test_approval_manager_waits_for_explicit_decision_and_records_result():
+    manager = ApprovalManager()
+    waiting = asyncio.create_task(
+        manager.request("run-1", "publisher", "publish", {"title": "Report"})
+    )
+    for _ in range(20):
+        requests = manager.list_for_execution("run-1")
+        if requests:
+            break
+        await asyncio.sleep(0)
+
+    assert len(requests) == 1
+    assert requests[0].status == "pending"
+    assert not waiting.done()
+
+    decided = manager.decide(requests[0].approval_id, True)
+    assert decided is not None
+    assert decided.status == "approved"
+    assert await waiting is True
+    assert manager.list_for_execution("run-1")[0].status == "approved"
+    assert manager.decide(requests[0].approval_id, False) is None
+
+
+@pytest.mark.asyncio
+async def test_workflow_pauses_until_approval_then_resumes():
+    class ApprovalAwareRunner:
+        async def run(self, agent, context):
+            handler = context.state["approval_handler"]
+            approved = await handler(agent.id, "publish", {"document": "final"})
+            if not approved:
+                raise PermissionError("Approval rejected.")
+            return AgentResult(agent.id, "published")
+
+    service = WorkflowExecutionService(ApprovalAwareRunner())
+    execution_id = await service.start(
+        WorkflowDefinition("Approval run", (Agent("publisher", "Publisher", "Publish"),)),
+        "Publish the final document",
+    )
+
+    for _ in range(100):
+        requests = service.approvals(execution_id)
+        if requests:
+            break
+        await asyncio.sleep(0.005)
+
+    assert requests is not None and len(requests) == 1
+    assert service.get(execution_id).status == "running"
+    assert requests[0].status == "pending"
+
+    decision = await service.decide_approval(requests[0].approval_id, True)
+    assert decision is not None and decision.status == "approved"
+
+    for _ in range(100):
+        snapshot = service.get(execution_id)
+        if snapshot.status != "running":
+            break
+        await asyncio.sleep(0.005)
+
+    assert snapshot.status == "completed"
+    assert snapshot.results[0].output == "published"
+    names = [event.name for event in service.events(execution_id)]
+    assert "tool.approval.resolved" in names
+
+
+@pytest.mark.asyncio
+async def test_rejected_workflow_approval_never_runs_tool():
+    called = False
+
+    class ApprovalAwareRunner:
+        async def run(self, agent, context):
+            nonlocal called
+            approved = await context.state["approval_handler"](
+                agent.id, "delete", {"path": "important.txt"}
+            )
+            if not approved:
+                raise PermissionError("Approval rejected.")
+            called = True
+            return AgentResult(agent.id, "deleted")
+
+    service = WorkflowExecutionService(ApprovalAwareRunner())
+    execution_id = await service.start(
+        WorkflowDefinition("Rejected approval", (Agent("worker", "Worker", "Delete"),)),
+        "Delete a file",
+    )
+    for _ in range(100):
+        requests = service.approvals(execution_id)
+        if requests:
+            break
+        await asyncio.sleep(0.005)
+
+    await service.decide_approval(requests[0].approval_id, False)
+    for _ in range(100):
+        snapshot = service.get(execution_id)
+        if snapshot.status != "running":
+            break
+        await asyncio.sleep(0.005)
+
+    assert snapshot.status == "failed"
+    assert called is False
+
+
+@pytest.mark.asyncio
+async def test_approval_api_requires_token_and_exposes_pending_decisions():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    class ApprovalAwareRunner:
+        async def run(self, agent, context):
+            approved = await context.state["approval_handler"](
+                agent.id, "publish", {"item": "release"}
+            )
+            return AgentResult(agent.id, "published" if approved else "blocked")
+
+    service = WorkflowExecutionService(ApprovalAwareRunner())
+    execution_id = await service.start(
+        WorkflowDefinition("API approval", (Agent("publisher", "Publisher", "Publish"),)),
+        "Publish",
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(service, approval_token="secret-token")),
+        base_url="http://test",
+    ) as client:
+        unauthorized = await client.get(f"/workflows/runs/{execution_id}/approvals")
+        assert unauthorized.status_code == 401
+
+        for _ in range(100):
+            approvals = service.approvals(execution_id)
+            if approvals:
+                break
+            await asyncio.sleep(0.005)
+
+        headers = {"X-Approval-Token": "secret-token"}
+        listed = await client.get(
+            f"/workflows/runs/{execution_id}/approvals", headers=headers
+        )
+        assert listed.status_code == 200
+        approval_id = listed.json()[0]["approval_id"]
+
+        decided = await client.post(
+            f"/workflows/approvals/{approval_id}/decision",
+            headers=headers,
+            json={"approved": True},
+        )
+
+    assert decided.status_code == 200
+    assert decided.json()["status"] == "approved"
