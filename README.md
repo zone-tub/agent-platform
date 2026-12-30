@@ -130,7 +130,7 @@ Install the PostgreSQL driver with the project dependencies:
 python -m pip install -e ".[dev]"
 ```
 
-Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`, workflow ownership by `0003_execution_owner`, and approval decision attribution by `0004_approval_decided_by`. Apply migrations before starting the API or using a new database:
+Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`, workflow ownership by `0003_execution_owner`, and approval decision attribution by `0004_approval_decided_by`, and persistent API-key records by `0005_api_keys`. Apply migrations before starting the API or using a new database:
 
 ```powershell
 python -m alembic upgrade head
@@ -257,7 +257,7 @@ The environment-configured key map and its lifecycle metadata are loaded at appl
 - `POST /admin/api-keys` creates a key. Send JSON with `subject`, optional `roles`, and optional timezone-aware `not_before` / `expires_at`. The response returns the generated secret exactly once; store it securely.
 - `DELETE /admin/api-keys/{key_id}` revokes a key immediately for subsequent authentication checks.
 
-Runtime-created key secrets are stored only as SHA-256 digests in application memory; the raw secret is not retained. Runtime-created keys and revocation changes are therefore lost when the process restarts. For durable configuration, continue to manage environment-configured keys through deployment configuration; restart after changing those values. Runtime admin endpoints require an active admin key, so retain a separate break-glass admin credential outside the runtime-managed keys. An `admin` role can approve every tool. By default, the `approver` role can approve tools. Override a tool's required roles with `AGENT_PLATFORM_TOOL_APPROVAL_ROLES`, a JSON object mapping tool names to role arrays, for example:
+Runtime-created key secrets are stored only as SHA-256 digests; the raw secret is returned once and is not persisted. When a workflow service with SQLAlchemy persistence is configured, API-key metadata, digests, expiry, roles, and revocation state are stored in the same database and survive API restarts. Apply migration `0005_api_keys` before deploying this feature. In health-only mode without a workflow service/database, key management remains in-memory. Environment-configured keys are imported when absent; persisted revocation state is not silently reset on restart. Runtime admin endpoints require an active admin key, so retain a separate break-glass admin credential outside the runtime-managed keys. An `admin` role can approve every tool. By default, the `approver` role can approve tools. Override a tool's required roles with `AGENT_PLATFORM_TOOL_APPROVAL_ROLES`, a JSON object mapping tool names to role arrays, for example:
 
 ```json
 {
