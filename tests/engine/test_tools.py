@@ -157,3 +157,35 @@ def test_duplicate_tool_names_are_rejected():
 
     with pytest.raises(ValueError, match="already registered"):
         registry.register(Tool("search", "Another search.", lambda query: query))
+
+
+def test_idempotent_tool_registration_requires_valid_handler_key_parameter():
+    registry = ToolRegistry()
+    with pytest.raises(ValueError, match="must declare"):
+        registry.register(Tool(
+            "publish", "Publish.", lambda document_id: document_id,
+            supports_idempotency=True,
+        ))
+
+    with pytest.raises(ValueError, match="must accept the idempotency-key parameter"):
+        registry.register(Tool(
+            "publish", "Publish.", lambda document_id: document_id,
+            supports_idempotency=True,
+            idempotency_key_parameter="request_key",
+        ))
+
+    with pytest.raises(ValueError, match="requires supports_idempotency"):
+        registry.register(Tool(
+            "publish", "Publish.", lambda document_id: document_id,
+            idempotency_key_parameter="request_key",
+        ))
+
+
+def test_idempotent_tool_registration_accepts_keyword_handler_parameter():
+    registry = ToolRegistry()
+    registry.register(Tool(
+        "publish", "Publish.", lambda document_id, *, request_key: document_id,
+        supports_idempotency=True,
+        idempotency_key_parameter="request_key",
+    ))
+    assert registry.get("publish").supports_idempotency is True
