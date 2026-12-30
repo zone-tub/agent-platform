@@ -43,17 +43,23 @@ class _ConcurrencyLimitedRunner:
         global_semaphore: asyncio.Semaphore,
         approval_handler,
         checkpoint_handler,
+        invocation_repository,
+        execution_id: str,
     ):
         self.runner = runner
         self.semaphore = asyncio.Semaphore(limit)
         self.global_semaphore = global_semaphore
         self.approval_handler = approval_handler
         self.checkpoint_handler = checkpoint_handler
+        self.invocation_repository = invocation_repository
+        self.execution_id = execution_id
 
     async def run(self, agent, context):
         async with self.global_semaphore:
             async with self.semaphore:
                 context.state["approval_handler"] = self.approval_handler
+                context.state["tool_invocation_repository"] = self.invocation_repository
+                context.state["execution_id"] = self.execution_id
                 result = await self.runner.run(agent, context)
                 # Do not checkpoint a malformed result; the executor will report it.
                 if result.agent_id == agent.id:
@@ -313,6 +319,8 @@ class WorkflowExecutionService:
             lambda result: self.repository.save_agent_checkpoint(
                 current.execution_id, result
             ),
+            self.repository,
+            current.execution_id,
         )
         try:
             execution = executor_type(limited_runner, on_event).run(

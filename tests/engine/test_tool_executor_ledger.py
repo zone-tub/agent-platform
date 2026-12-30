@@ -1,0 +1,146 @@
+import pytest
+
+from engine.persistence import WorkflowRepository
+from engine.tools import Tool, ToolCall, ToolExecutor, ToolPermissions, ToolRegistry
+from engine.tools.executor import (
+    ToolInvocationRecoveryError,
+    arguments_fingerprint,
+    invocation_idempotency_key,
+)
+
+
+def _executor(handler):
+    registry = ToolRegistry()
+    registry.register(Tool("perform", "Perform an operation.", handler))
+    return ToolExecutor(
+        registry,
+        ToolPermissions(frozenset({"perform"})),
+    )
+
+
+@pytest.mark.asyncio
+async def test_tool_execution_is_recorded_and_succeeded_result_is_reused(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'ledger.db'}")
+    calls = []
+    executor = _executor(lambda value: calls.append(value) or {"done": value})
+    arguments = {"value": 7}
+
+    first = await executor.execute(
+        agent_id="worker",
+        call=ToolCall("perform", arguments),
+        invocation_repository=repository,
+        execution_id="execution-1",
+        call_index=0,
+    )
+    second = await executor.execute(
+        agent_id="worker",
+        call=ToolCall("perform", arguments),
+        invocation_repository=repository,
+        execution_id="execution-1",
+        call_index=0,
+    )
+
+    assert first.output == {"done": 7}
+    assert second.output == {"done": 7}
+    assert calls == [7]
+    records = repository.list_tool_invocations("execution-1", "worker")
+    assert len(records) == 1
+    assert records[0]["status"] == "succeeded"
+    assert records[0]["arguments_fingerprint"] == arguments_fingerprint(arguments)
+    assert records[0]["idempotency_key"] == invocation_idempotency_key(
+        "execution-1", "worker", 0
+    )
+
+
+@pytest.mark.asyncio
+async def test_running_invocation_is_blocked_without_replaying_handler(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'running.db'}")
+    prepared = repository.prepare_tool_invocation(
+        "execution-1", "worker", 0, "perform",
+        arguments_fingerprint({"value": 1}),
+        idempotency_key=invocation_idempotency_key("execution-1", "worker", 0),
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+    called = False
+
+    def handler(value):
+        nonlocal called
+        called = True
+        return value
+
+    executor = _executor(handler)
+    with pytest.raises(ToolInvocationRecoveryError, match="outcome is unknown"):
+        await executor.execute(
+            agent_id="worker",
+            call=ToolCall("perform", {"value": 1}),
+            invocation_repository=repository,
+            execution_id="execution-1",
+            call_index=0,
+        )
+
+    assert called is False
+
+
+@pytest.mark.asyncio
+async def test_handler_exception_is_persisted_and_not_replayed(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'failed.db'}")
+    calls = []
+
+    def handler(value):
+        calls.append(value)
+        raise RuntimeError("remote service timed out")
+
+    executor = _executor(handler)
+    with pytest.raises(RuntimeError, match="remote service timed out"):
+        await executor.execute(
+            agent_id="worker",
+            call=ToolCall("perform", {"value": 2}),
+            invocation_repository=repository,
+            execution_id="execution-1",
+            call_index=0,
+        )
+
+    with pytest.raises(ToolInvocationRecoveryError, match="previously failed"):
+        await executor.execute(
+            agent_id="worker",
+            call=ToolCall("perform", {"value": 2}),
+            invocation_repository=repository,
+            execution_id="execution-1",
+            call_index=0,
+        )
+
+    assert calls == [2]
+    record = repository.list_tool_invocations("execution-1", "worker")[0]
+    assert record["status"] == "failed"
+    assert "remote service timed out" in record["error"]
+
+
+@pytest.mark.asyncio
+async def test_prepared_invocation_can_be_safely_started(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'prepared.db'}")
+    args = {"value": "ready"}
+    repository.prepare_tool_invocation(
+        "execution-1", "worker", 3, "perform",
+        arguments_fingerprint(args),
+        idempotency_key=invocation_idempotency_key("execution-1", "worker", 3),
+    )
+    executor = _executor(lambda value: value.upper())
+
+    result = await executor.execute(
+        agent_id="worker",
+        call=ToolCall("perform", args),
+        invocation_repository=repository,
+        execution_id="execution-1",
+        call_index=3,
+    )
+
+    assert result.output == "READY"
+    record = repository.list_tool_invocations("execution-1", "worker")[0]
+    assert record["status"] == "succeeded"
+
+
+def test_tool_argument_fingerprint_is_canonical():
+    assert arguments_fingerprint({"a": 1, "b": 2}) == arguments_fingerprint(
+        {"b": 2, "a": 1}
+    )
+    assert arguments_fingerprint({"a": 1}) != arguments_fingerprint({"a": "1"})

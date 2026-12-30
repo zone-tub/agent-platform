@@ -75,6 +75,9 @@ class LLMRunner:
 
         schemas = [self._tool_schema(tool) for tool in available]
         usage_totals: dict[str, int] = {}
+        # Reset for each agent attempt so a retry reuses the same durable call
+        # positions. A changed tool or argument at a position is rejected by the ledger.
+        call_index = 0
         for _ in range(self.max_tool_rounds + 1):
             response = await self.provider.complete(
                 model=model,
@@ -115,7 +118,13 @@ class LLMRunner:
                     agent_id=agent.id,
                     call=ToolCall(tool_name=call.name, arguments=call.arguments),
                     approval_handler=context.state.get("approval_handler"),
+                    invocation_repository=context.state.get(
+                        "tool_invocation_repository"
+                    ),
+                    execution_id=context.state.get("execution_id"),
+                    call_index=call_index,
                 )
+                call_index += 1
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call.id,
