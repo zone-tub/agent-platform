@@ -40,7 +40,9 @@ class LLMRunner:
             "content": (
                 f"Task:\n{context.task}\n\n"
                 f"Previous workflow output:\n"
-                f"{context.state.get('previous_output', 'No previous output.')}"
+                f"{context.state.get('previous_output', 'No previous output.')}\n\n"
+                f"All completed agent outputs (JSON):\n"
+                f"{json.dumps(context.state.get('agent_outputs', {}), ensure_ascii=False, default=str)}"
             ),
         }]
 
