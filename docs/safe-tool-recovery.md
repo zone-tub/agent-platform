@@ -36,6 +36,10 @@ Enforce uniqueness on `(execution_id, agent_id, call_index)`. Store the record b
 
 The invocation record is an audit and recovery ledger, not proof that a remote action happened. A crash while a record is `running` is an uncertain outcome.
 
+## Tool contract compatibility
+
+Each registered tool declares a `contract_version` (default `1`). The invocation ledger stores a SHA-256 fingerprint of that version, the tool name, JSON parameter schema, approval requirement, and idempotency metadata. Tool owners must bump `contract_version` whenever handler behavior or the argument/output contract changes. Recovery rejects a saved invocation whose fingerprint differs from the current registration. Legacy succeeded results without a fingerprint may be reused because the handler is not re-executed; legacy prepared, running, or failed invocations without a fingerprint are blocked.
+
 ## Tool idempotency contract
 
 Tool registration now supports an explicit opt-in contract: `supports_idempotency=True`, an `idempotency_key_parameter` that the handler accepts as a keyword, and a positive `idempotency_retention_seconds` value. Registration validates the handler signature and required metadata. The executor injects the stable key generated from workflow execution ID, agent ID, and invocation index; callers cannot supply or override this reserved parameter.
