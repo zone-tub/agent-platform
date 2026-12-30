@@ -81,7 +81,7 @@ The model provider currently supports OpenAI-compatible chat completion APIs. Th
 - Per-agent execution durations, attempt timing, retry timing, and failure timing in runtime events
 - Model token usage captured per agent, aggregated across tool-calling rounds, and persisted with execution results
 - Queryable persisted workflow event history through the HTTP API
-- Persistent workflow definitions, execution snapshots, agent outputs, and runtime events
+- Immutable, numbered workflow-definition versions linked to each execution, plus execution snapshots, agent outputs, and runtime events
 
 Model providers that return OpenAI-compatible `usage` data expose prompt, completion, and total token counts on each agent result. Counts are accumulated across all model requests made during tool-calling rounds and are included in persisted workflow results and `agent.completed` events. Providers that omit usage data leave the field unset; the runtime does not estimate token counts or costs.
 
@@ -111,7 +111,7 @@ The API exposes workflow execution endpoints when a `WorkflowExecutionService` i
 
 - `POST /workflows/runs` starts a workflow and returns an execution ID.
 - `GET /workflows/runs?limit=50` returns persisted execution history.
-- `GET /workflows/runs/{execution_id}` returns status and completed agent results.
+- `GET /workflows/runs/{execution_id}` returns status, completed agent results, the immutable workflow version number, and the exact workflow definition snapshot used for that run.
 - `GET /workflows/runs/{execution_id}/events` streams runtime events using SSE.
 - `GET /workflows/runs/{execution_id}/events/history` returns the persisted event timeline as JSON.
 - `DELETE /workflows/runs/{execution_id}` requests cancellation.
@@ -130,7 +130,7 @@ Install the PostgreSQL driver with the project dependencies:
 python -m pip install -e ".[dev]"
 ```
 
-Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`, workflow ownership by `0003_execution_owner`, and approval decision attribution by `0004_approval_decided_by`, persistent API-key records by `0005_api_keys`, and API-key administration audit history by `0006_api_key_events`. Apply migrations before starting the API or using a new database:
+Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`, workflow ownership by `0003_execution_owner`, approval decision attribution by `0004_approval_decided_by`, persistent API-key records by `0005_api_keys`, API-key administration audit history by `0006_api_key_events`, and immutable workflow-definition versions by `0007_workflow_versions`. Apply migrations before starting the API or using a new database:
 
 ```powershell
 python -m alembic upgrade head
@@ -148,7 +148,7 @@ After changing SQLAlchemy models, generate and review a migration with:
 python -m alembic revision --autogenerate -m "describe schema change"
 ```
 
-The repository retains SQLAlchemy `create_all` as a development bootstrap for backward compatibility; Alembic is the versioned schema-change path and should be run in deployment. For an existing database created before Alembic was introduced, back it up and mark the matching initial schema as applied once verified with `python -m alembic stamp 0001_initial` (do not run the initial upgrade against tables that already exist). Persistent storage allows completed execution history to be retrieved after recreating the service or restarting the API. It does not automatically resume in-flight workflows after a process restart: queued, running, and waiting-for-approval executions are marked `interrupted` with a finish timestamp and recovery error when a new service starts. Their pending approval records are also marked `interrupted`. This recovery assumes one active API process per database; do not run multiple workers against the same database without adding cross-process ownership/coordination.
+The repository retains SQLAlchemy `create_all` as a development bootstrap for backward compatibility; Alembic is the versioned schema-change path and should be run in deployment. For an existing database created before Alembic was introduced, back it up and mark the matching initial schema as applied once verified with `python -m alembic stamp 0001_initial` (do not run the initial upgrade against tables that already exist). Each time a workflow with an existing name is started, the repository stores a new immutable, incrementing definition version. Every execution stores its version number and its own definition snapshot, so later edits never rewrite the configuration associated with older runs. The run-detail endpoint returns that exact snapshot. The current `workflow_definitions` table remains a latest-definition convenience record; historical versions are retained in `workflow_definition_versions`. Persistent storage allows completed execution history to be retrieved after recreating the service or restarting the API. It does not automatically resume in-flight workflows after a process restart: queued, running, and waiting-for-approval executions are marked `interrupted` with a finish timestamp and recovery error when a new service starts. Their pending approval records are also marked `interrupted`. This recovery assumes one active API process per database; do not run multiple workers against the same database without adding cross-process ownership/coordination.
 
 ## License
 
@@ -259,7 +259,7 @@ The environment-configured key map and its lifecycle metadata are loaded at appl
 - `DELETE /admin/api-keys/{key_id}` revokes a key immediately for subsequent authentication checks.
 - `GET /admin/api-keys/{key_id}/events` returns the persisted administrative audit history, including actor, action, timestamp, and change details.
 
-Runtime-created key secrets are stored only as SHA-256 digests; the raw secret is returned once and is not persisted. When a workflow service with SQLAlchemy persistence is configured, API-key metadata, digests, expiry, roles, and revocation state are stored in the same database and survive API restarts. Apply migrations through `0006_api_key_events` before deploying this feature. In health-only mode without a workflow service/database, key management remains in-memory. Environment-configured keys are imported when absent; persisted revocation state is not silently reset on restart. Runtime admin endpoints require an active admin key, so retain a separate break-glass admin credential outside the runtime-managed keys. An `admin` role can approve every tool. By default, the `approver` role can approve tools. Override a tool's required roles with `AGENT_PLATFORM_TOOL_APPROVAL_ROLES`, a JSON object mapping tool names to role arrays, for example:
+Runtime-created key secrets are stored only as SHA-256 digests; the raw secret is returned once and is not persisted. When a workflow service with SQLAlchemy persistence is configured, API-key metadata, digests, expiry, roles, and revocation state are stored in the same database and survive API restarts. Apply migrations through `0007_workflow_versions` before deploying this feature. In health-only mode without a workflow service/database, key management remains in-memory. Environment-configured keys are imported when absent; persisted revocation state is not silently reset on restart. Runtime admin endpoints require an active admin key, so retain a separate break-glass admin credential outside the runtime-managed keys. An `admin` role can approve every tool. By default, the `approver` role can approve tools. Override a tool's required roles with `AGENT_PLATFORM_TOOL_APPROVAL_ROLES`, a JSON object mapping tool names to role arrays, for example:
 
 ```json
 {
