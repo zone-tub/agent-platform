@@ -26,9 +26,12 @@ class _PendingApproval:
 class ApprovalManager:
     """Coordinate explicit human decisions for sensitive tool calls."""
 
-    def __init__(self):
+    def __init__(self, repository=None):
+        self.repository = repository
         self._requests: dict[str, _PendingApproval] = {}
         self._by_execution: dict[str, list[str]] = {}
+        if self.repository is not None:
+            self.repository.interrupt_pending_approvals()
 
     async def request(
         self,
@@ -52,6 +55,8 @@ class ApprovalManager:
         )
         self._requests[approval_id] = _PendingApproval(request, future)
         self._by_execution.setdefault(execution_id, []).append(approval_id)
+        if self.repository is not None:
+            self.repository.save_approval(request)
         try:
             if on_created is not None:
                 await on_created(request)
@@ -69,6 +74,8 @@ class ApprovalManager:
                     created_at=request.created_at,
                     resolved_at=datetime.now(timezone.utc),
                 )
+                if self.repository is not None:
+                    self.repository.save_approval(pending.request)
             raise
         except Exception:
             self._requests.pop(approval_id, None)
@@ -77,7 +84,25 @@ class ApprovalManager:
                 ids.remove(approval_id)
             raise
 
+    @staticmethod
+    def _from_record(record: dict[str, Any]) -> ApprovalRequest:
+        return ApprovalRequest(
+            approval_id=record["approval_id"],
+            execution_id=record["execution_id"],
+            agent_id=record["agent_id"],
+            tool_name=record["tool_name"],
+            arguments=record["arguments"],
+            status=record["status"],
+            created_at=record["created_at"],
+            resolved_at=record["resolved_at"],
+        )
+
     def list_for_execution(self, execution_id: str) -> tuple[ApprovalRequest, ...]:
+        if self.repository is not None:
+            return tuple(
+                self._from_record(record)
+                for record in self.repository.get_approvals(execution_id)
+            )
         return tuple(
             self._requests[item].request
             for item in self._by_execution.get(execution_id, ())
@@ -105,6 +130,8 @@ class ApprovalManager:
             resolved_at=datetime.now(timezone.utc),
         )
         pending.request = updated
+        if self.repository is not None:
+            self.repository.save_approval(updated)
         if not pending.decision.done():
             pending.decision.set_result(approved)
         return updated
