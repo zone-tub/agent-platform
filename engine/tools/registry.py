@@ -1,4 +1,6 @@
-import inspect\n\nfrom engine.tools.types import Tool
+import inspect
+
+from engine.tools.types import Tool
 
 
 class ToolRegistry:
