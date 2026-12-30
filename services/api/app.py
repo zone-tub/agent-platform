@@ -125,7 +125,7 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
             "started_at": snapshot.started_at.isoformat(),
             "finished_at": snapshot.finished_at.isoformat() if snapshot.finished_at else None,
             "results": [
-                {"agent_id": result.agent_id, "output": result.output}
+                {"agent_id": result.agent_id, "output": result.output, "usage": result.usage}
                 for result in snapshot.results
             ],
             "error": snapshot.error,
