@@ -31,6 +31,7 @@ class _Execution:
     subscribers: set[asyncio.Queue[RuntimeEvent | None]] = field(default_factory=set)
     task_handle: asyncio.Task[None] | None = None
     definition_data: dict[str, Any] = field(default_factory=dict)
+    owner_id: str | None = None
 
 
 class _ConcurrencyLimitedRunner:
@@ -116,7 +117,7 @@ class WorkflowExecutionService:
             error=data["error"],
         )
 
-    async def start(self, definition: WorkflowDefinition, task: str) -> str:
+    async def start(self, definition: WorkflowDefinition, task: str, *, owner_id: str | None = None) -> str:
         if not task.strip():
             raise ValueError("Task must not be empty.")
 
@@ -131,10 +132,10 @@ class WorkflowExecutionService:
             finished_at=None,
         )
         definition_data = self._definition_data(definition)
-        record = _Execution(snapshot=snapshot, definition_data=definition_data)
+        record = _Execution(snapshot=snapshot, definition_data=definition_data, owner_id=owner_id)
         self._executions[execution_id] = record
         self.repository.save_definition(definition.name, definition_data, now)
-        self.repository.save_execution(snapshot, definition_data)
+        self.repository.save_execution(snapshot, definition_data, owner_id)
         record.task_handle = asyncio.create_task(
             self._run(record, definition, task),
             name=f"workflow-{execution_id}",
@@ -162,7 +163,7 @@ class WorkflowExecutionService:
             started_at=current.started_at,
             finished_at=None,
         )
-        self.repository.save_execution(record.snapshot, record.definition_data)
+        self.repository.save_execution(record.snapshot, record.definition_data, record.owner_id)
 
         async def on_event(event: RuntimeEvent) -> None:
             await self._publish(record, event)
@@ -228,7 +229,7 @@ class WorkflowExecutionService:
                 finished_at=datetime.now(timezone.utc),
                 results=tuple(results),
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition))
+            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
         except asyncio.TimeoutError:
             timeout_message = f"Workflow timed out after {definition.timeout_seconds} seconds."
             await self._publish(
@@ -347,8 +348,8 @@ class WorkflowExecutionService:
                 self.repository.save_execution(record.snapshot, record.definition_data)
         return request
 
-    def list_executions(self, limit: int = 50) -> list[dict[str, Any]]:
-        return self.repository.list_executions(limit)
+    def list_executions(self, limit: int = 50, *, owner_id: str | None = None) -> list[dict[str, Any]]:
+        return self.repository.list_executions(limit, owner_id=owner_id)
 
     async def cancel(self, execution_id: str) -> bool:
         record = self._executions.get(execution_id)
