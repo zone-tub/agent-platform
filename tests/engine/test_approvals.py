@@ -132,7 +132,7 @@ async def test_approval_api_requires_token_and_exposes_pending_decisions():
         "Publish",
     )
     async with AsyncClient(
-        transport=ASGITransport(app=create_app(service, approval_token="secret-token")),
+        transport=ASGITransport(app=create_app(service, api_keys={"secret-token-that-is-at-least-32-characters": {"subject": "reviewer-1", "roles": ["approver"]}})),
         base_url="http://test",
     ) as client:
         unauthorized = await client.get(f"/workflows/runs/{execution_id}/approvals")
@@ -144,7 +144,7 @@ async def test_approval_api_requires_token_and_exposes_pending_decisions():
                 break
             await asyncio.sleep(0.005)
 
-        headers = {"X-Approval-Token": "secret-token"}
+        headers = {"Authorization": "Bearer secret-token-that-is-at-least-32-characters"}
         listed = await client.get(
             f"/workflows/runs/{execution_id}/approvals", headers=headers
         )
@@ -267,3 +267,57 @@ async def test_service_restart_marks_inflight_workflow_interrupted(tmp_path):
 
     await first_service.cancel(execution_id)
     repository.engine.dispose()
+
+
+
+@pytest.mark.asyncio
+async def test_tool_specific_approval_roles_are_enforced():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    class ApprovalAwareRunner:
+        async def run(self, agent, context):
+            await context.state["approval_handler"](
+                agent.id, "deploy_production", {"version": "1.0"}
+            )
+            return AgentResult(agent.id, "done")
+
+    service = WorkflowExecutionService(ApprovalAwareRunner())
+    execution_id = await service.start(
+        WorkflowDefinition("Role approval", (Agent("deployer", "Deployer", "Deploy"),)),
+        "Deploy release",
+    )
+    for _ in range(100):
+        requests = service.approvals(execution_id)
+        if requests:
+            break
+        await asyncio.sleep(0.005)
+
+    app = create_app(
+        service,
+        api_keys={
+            "analyst-key-with-more-than-32-characters": {
+                "subject": "analyst-1",
+                "roles": ["approver"],
+            },
+            "release-admin-key-with-more-than-32-chars": {
+                "subject": "release-admin",
+                "roles": ["release-manager"],
+            },
+        },
+        tool_approval_roles={"deploy_production": ["release-manager"]},
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        denied = await client.post(
+            f"/workflows/approvals/{requests[0].approval_id}/decision",
+            headers={"Authorization": "Bearer analyst-key-with-more-than-32-characters"},
+            json={"approved": True},
+        )
+        allowed = await client.post(
+            f"/workflows/approvals/{requests[0].approval_id}/decision",
+            headers={"Authorization": "Bearer release-admin-key-with-more-than-32-chars"},
+            json={"approved": True},
+        )
+
+    assert denied.status_code == 403
+    assert allowed.status_code == 200
