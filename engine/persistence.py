@@ -1,6 +1,6 @@
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import DateTime, Integer, String, Text, create_engine, select
@@ -153,7 +153,7 @@ class WorkflowRepository:
             records = session.scalars(
                 select(ToolApprovalRecord).where(ToolApprovalRecord.status == "pending")
             ).all()
-            now = datetime.now().astimezone()
+            now = datetime.now(timezone.utc)
             for record in records:
                 record.status = "interrupted"
                 record.resolved_at = now
