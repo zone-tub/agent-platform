@@ -354,7 +354,9 @@ class WorkflowExecutionService:
             if renewed:
                 try:
                     self.repository.renew_agent_slots(
-                        record.lease_worker_id, self.lease_ttl_seconds
+                        record.snapshot.execution_id,
+                        record.lease_worker_id,
+                        self.lease_ttl_seconds,
                     )
                 except Exception:
                     # If slot renewal fails, the slots expire and another worker may
