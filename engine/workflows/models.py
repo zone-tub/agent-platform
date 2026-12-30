@@ -8,6 +8,7 @@ from engine.execution.errors import WorkflowValidationError
 class WorkflowMode(str, Enum):
     SEQUENTIAL = "sequential"
     PARALLEL = "parallel"
+    GRAPH = "graph"
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +27,34 @@ class WorkflowDefinition:
             raise WorkflowValidationError("Agent IDs must be unique.")
 
         positions = {agent.id: index for index, agent in enumerate(self.agents)}
+        known_ids = set(ids)
+        for agent in self.agents:
+            if len(agent.depends_on) != len(set(agent.depends_on)):
+                raise WorkflowValidationError(f"Agent {agent.id!r} has duplicate dependencies.")
+            unknown = set(agent.depends_on) - known_ids
+            if unknown:
+                raise WorkflowValidationError(
+                    f"Agent {agent.id!r} depends on unknown agents: {sorted(unknown)}."
+                )
+            if agent.id in agent.depends_on:
+                raise WorkflowValidationError(f"Agent {agent.id!r} cannot depend on itself.")
+            if self.mode != WorkflowMode.GRAPH and any(
+                positions[dependency] >= positions[agent.id] for dependency in agent.depends_on
+            ):
+                raise WorkflowValidationError(
+                    f"Dependencies for agent {agent.id!r} must appear earlier unless graph mode is used."
+                )
+
+        if self.mode == WorkflowMode.GRAPH:
+            completed: set[str] = set()
+            remaining = {agent.id: set(agent.depends_on) for agent in self.agents}
+            while remaining:
+                ready = {agent_id for agent_id, deps in remaining.items() if deps <= completed}
+                if not ready:
+                    raise WorkflowValidationError("Workflow dependencies contain a cycle.")
+                completed.update(ready)
+                for agent_id in ready:
+                    del remaining[agent_id]
         for index, agent in enumerate(self.agents):
             if agent.condition is None:
                 continue
