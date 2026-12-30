@@ -1884,6 +1884,9 @@ async def test_cancellation_from_another_service_process_reaches_worker(tmp_path
         await asyncio.sleep(0.01)
 
     assert second_service.get(execution_id).status == "cancelled"
+    worker_task = first_service._executions[execution_id].task_handle
+    assert worker_task is not None
+    await asyncio.wait_for(worker_task, timeout=1)
     assert repository.get_execution_lease(execution_id) is None
     repository.engine.dispose()
 
