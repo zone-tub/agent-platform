@@ -14,13 +14,24 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
     engine = create_engine(database_url)
     try:
         inspector = inspect(engine)
-        assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints"}.issubset(
+        assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints", "workflow_tool_invocations"}.issubset(
             set(inspector.get_table_names())
         )
         execution_columns = {item["name"] for item in inspector.get_columns("workflow_executions")}
         assert {"owner_id", "workflow_version"}.issubset(execution_columns)
         checkpoint_columns = {item["name"] for item in inspector.get_columns("workflow_agent_checkpoints")}
         assert {"execution_id", "agent_id", "output_json", "usage_json", "completed_at"}.issubset(checkpoint_columns)
+        invocation_columns = {item["name"] for item in inspector.get_columns("workflow_tool_invocations")}
+        assert {
+            "invocation_id", "execution_id", "agent_id", "call_index", "tool_name",
+            "arguments_fingerprint", "status", "idempotency_key", "output_json",
+            "error", "created_at", "started_at", "finished_at",
+        }.issubset(invocation_columns)
+        invocation_indexes = {item["name"] for item in inspector.get_indexes("workflow_tool_invocations")}
+        assert {
+            "ix_workflow_tool_invocations_execution_id",
+            "ix_workflow_tool_invocations_status",
+        }.issubset(invocation_indexes)
         version_columns = {item["name"] for item in inspector.get_columns("workflow_definition_versions")}
         assert {"name", "version", "owner_id", "definition_json", "created_at"}.issubset(version_columns)
         assert {"ix_workflow_definition_versions_owner_id"}.issubset(
@@ -48,7 +59,7 @@ def test_initial_migration_can_be_downgraded(tmp_path):
 
     engine = create_engine(database_url)
     try:
-        assert not {"workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints"}.intersection(
+        assert not {"workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints", "workflow_tool_invocations"}.intersection(
             set(inspect(engine).get_table_names())
         )
     finally:
