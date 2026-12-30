@@ -68,3 +68,29 @@ async def test_runner_errors_are_reported_with_agent_id():
 
     with pytest.raises(AgentExecutionError, match="researcher"):
         await executor.run("task", [agent])
+
+
+@pytest.mark.asyncio
+async def test_sequential_executor_exposes_all_prior_outputs_to_later_agents():
+    class ContextRunner:
+        async def run(self, agent, context):
+            if agent.id == "researcher":
+                return AgentResult(agent.id, {"facts": ["A", "B"]})
+            if agent.id == "analyst":
+                assert context.state["agent_outputs"] == {
+                    "researcher": {"facts": ["A", "B"]}
+                }
+                return AgentResult(agent.id, {"insight": "A and B are related"})
+            assert context.state["agent_outputs"]["analyst"] == {
+                "insight": "A and B are related"
+            }
+            return AgentResult(agent.id, "Final report")
+
+    agents = [
+        Agent("researcher", "Researcher", "Collect facts."),
+        Agent("analyst", "Analyst", "Analyze all findings."),
+        Agent("writer", "Writer", "Write the report."),
+    ]
+    results = await SequentialExecutor(ContextRunner()).run("Study a topic", agents)
+
+    assert results[-1].output == "Final report"
