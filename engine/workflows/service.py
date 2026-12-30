@@ -187,7 +187,7 @@ class WorkflowExecutionService:
                 results=active.results,
                 error=active.error,
             )
-            self.repository.save_execution(record.snapshot, record.definition_data)
+            self.repository.save_execution(record.snapshot, record.definition_data, record.owner_id)
             await self._publish(
                 record,
                 RuntimeEvent(
@@ -249,7 +249,7 @@ class WorkflowExecutionService:
                 finished_at=datetime.now(timezone.utc),
                 error=timeout_message,
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition))
+            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
         except asyncio.CancelledError:
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
@@ -259,7 +259,7 @@ class WorkflowExecutionService:
                 started_at=current.started_at,
                 finished_at=datetime.now(timezone.utc),
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition))
+            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
             raise
         except Exception as exc:
             record.snapshot = ExecutionSnapshot(
@@ -271,7 +271,7 @@ class WorkflowExecutionService:
                 finished_at=datetime.now(timezone.utc),
                 error=str(exc),
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition))
+            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
         finally:
             for queue in tuple(record.subscribers):
                 await queue.put(None)
@@ -345,7 +345,7 @@ class WorkflowExecutionService:
                     results=active.results,
                     error=active.error,
                 )
-                self.repository.save_execution(record.snapshot, record.definition_data)
+                self.repository.save_execution(record.snapshot, record.definition_data, record.owner_id)
         return request
 
     def list_executions(self, limit: int = 50, *, owner_id: str | None = None) -> list[dict[str, Any]]:
