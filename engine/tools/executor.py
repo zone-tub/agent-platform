@@ -115,9 +115,14 @@ class ToolExecutor:
                 )
             if invocation["status"] in ("running", "failed"):
                 if not tool.supports_idempotency:
+                    detail = (
+                        "previously failed" if invocation["status"] == "failed"
+                        else "is still running"
+                    )
                     raise ToolInvocationRecoveryError(
-                        f"Tool invocation {invocation['invocation_id']} has an uncertain outcome; "
-                        "the registered tool has no idempotency contract, so it will not be replayed."
+                        f"Tool invocation {invocation['invocation_id']} {detail}; "
+                        "its external outcome is unknown and the registered tool has no "
+                        "idempotency contract, so it will not be replayed."
                     )
                 age_seconds = (
                     datetime.now(timezone.utc) - invocation["created_at"]
