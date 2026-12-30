@@ -130,7 +130,7 @@ Install the PostgreSQL driver with the project dependencies:
 python -m pip install -e ".[dev]"
 ```
 
-Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`. Apply migrations before starting the API or using a new database:
+Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`, and workflow ownership is introduced by `0003_execution_owner`. Apply migrations before starting the API or using a new database:
 
 ```powershell
 python -m alembic upgrade head
@@ -248,4 +248,4 @@ A principal must hold at least one role configured for the requested tool, unles
 
 Approval requests and decisions are stored in the SQLAlchemy database, including tool arguments and timestamps. On service startup, any approval still marked pending is changed to `interrupted`: the runtime cannot safely resume an in-flight tool call after a process restart, and interrupted requests cannot be approved retroactively. Completed approval history remains queryable after service recreation. This startup recovery assumes one active API process per database; multi-worker coordination remains future work.
 
-This API-key configuration is a lightweight deployment-level identity and role layer, not a user-management or identity-provider system. Workflow creation, listing, run details, event streaming, and cancellation endpoints are not yet protected by these approval credentials. Do not expose the complete API publicly until general endpoint authentication, per-user resource ownership, key rotation/revocation, and audit attribution are implemented.
+This API-key configuration is a lightweight deployment-level identity and role layer, not a user-management or identity-provider system. All workflow endpoints require a configured Bearer API key. New executions are tagged with the authenticated principal's `subject`; listing is scoped to that subject, and run details, event history/streaming, cancellation, and approval access return 404 for executions owned by another subject. Existing execution rows without an owner (created before migration `0003_execution_owner`) are not accessible through the authenticated API and should be reviewed or migrated deliberately. The API-key map is loaded at startup, so rotation/revocation requires updating deployment configuration and restarting the service. Authentication is shared-secret based; there is no OAuth/OIDC login, per-user key management, or cross-process revocation yet. Keep the API behind a trusted network until those capabilities and operational controls are in place.
