@@ -816,8 +816,12 @@ class WorkflowExecutionService:
         if record is None or record.task_handle is None or record.task_handle.done():
             # The owning process observes the durable request in its heartbeat loop.
             return True
-        lease = self.repository.get_execution_lease(execution_id)
-        if lease is None or lease["worker_id"] != record.lease_worker_id:
+        if (
+            record.lease_worker_id is None
+            or not self.repository.renew_execution_lease(
+                execution_id, record.lease_worker_id, self.lease_ttl_seconds
+            )
+        ):
             record.lease_lost = True
         record.cancel_requested = True
         record.task_handle.cancel()
