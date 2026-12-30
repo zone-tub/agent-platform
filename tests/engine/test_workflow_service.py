@@ -684,3 +684,46 @@ async def test_event_stream_does_not_duplicate_events_arriving_during_replay():
         "workflow.completed",
     ]
     assert len(names) == len(set((event.name, event.agent_id) for event in received))
+
+
+
+@pytest.mark.asyncio
+async def test_service_global_concurrency_limit_applies_across_workflows():
+    active = 0
+    maximum = 0
+
+    class ConcurrentRunner:
+        async def run(self, agent, context):
+            nonlocal active, maximum
+            active += 1
+            maximum = max(maximum, active)
+            await asyncio.sleep(0.02)
+            active -= 1
+            return AgentResult(agent.id, "done")
+
+    service = WorkflowExecutionService(ConcurrentRunner(), max_concurrent_agents=2)
+    definition = WorkflowDefinition(
+        name="Cross-run limit",
+        mode="parallel",
+        max_concurrency=10,
+        agents=tuple(
+            Agent(f"agent-{index}", f"Agent {index}", "Work")
+            for index in range(4)
+        ),
+    )
+    first_id = await service.start(definition, "First run")
+    second_id = await service.start(definition, "Second run")
+
+    for _ in range(100):
+        if all(service.get(item).status == "completed" for item in (first_id, second_id)):
+            break
+        await asyncio.sleep(0.01)
+
+    assert service.get(first_id).status == "completed"
+    assert service.get(second_id).status == "completed"
+    assert maximum == 2
+
+
+def test_service_rejects_invalid_global_concurrency_limit():
+    with pytest.raises(ValueError, match="max_concurrent_agents"):
+        WorkflowExecutionService(RecordingRunner(), max_concurrent_agents=0)
