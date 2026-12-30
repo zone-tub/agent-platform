@@ -3,6 +3,19 @@ from typing import Any, Protocol
 
 
 @dataclass(frozen=True, slots=True)
+class AgentCondition:
+    source_agent_id: str
+    field_path: str
+    equals: Any
+
+    def __post_init__(self) -> None:
+        if not self.source_agent_id.strip():
+            raise ValueError("Condition source_agent_id must not be empty.")
+        if not self.field_path.strip():
+            raise ValueError("Condition field_path must not be empty.")
+
+
+@dataclass(frozen=True, slots=True)
 class Agent:
     id: str
     name: str
@@ -11,6 +24,7 @@ class Agent:
     tools: tuple[str, ...] = ()
     max_retries: int = 0
     timeout_seconds: float | None = None
+    condition: AgentCondition | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.max_retries, bool) or not isinstance(self.max_retries, int) or self.max_retries < 0:
