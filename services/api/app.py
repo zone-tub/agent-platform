@@ -125,10 +125,10 @@ def create_app(
     for token, principal in configured_keys.items():
         validity: dict[str, datetime | None] = {}
         for field in ("not_before", "expires_at"):
-            raw_timestamp = principal.get(field)
-            if raw_timestamp is None:
+            if field not in principal:
                 validity[field] = None
                 continue
+            raw_timestamp = principal[field]
             if not isinstance(raw_timestamp, str):
                 raise ValueError(f"API key {field} must be an ISO 8601 timestamp string.")
             try:
