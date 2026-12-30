@@ -741,3 +741,56 @@ async def test_crash_after_idempotent_side_effect_retries_with_same_key(tmp_path
     assert invocation["status"] == "succeeded"
     assert invocation["attempt_count"] == 2
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_llm_runner_rejects_saved_tool_result_without_invocation_record(tmp_path):
+    from engine.persistence import WorkflowRepository
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'orphan-tool-result.db'}")
+    task = "Verify the saved tool result."
+    _saved_tool_call_transcript(
+        repository, "orphan-result", "worker", task,
+        "lookup", {"query": "verified"},
+    )
+    repository.append_agent_transcript_message(
+        "orphan-result",
+        "worker",
+        0,
+        2,
+        {
+            "role": "tool",
+            "tool_call_id": "crash-call-1",
+            "content": '{"result": "claimed"}',
+        },
+    )
+
+    class NeverCalledProvider:
+        async def complete(self, **kwargs):
+            raise AssertionError("An orphaned tool result must fail before model continuation.")
+
+    registry = ToolRegistry()
+    registry.register(Tool("lookup", "Lookup.", lambda query: {"result": query}))
+    permissions = ToolPermissions(frozenset({"lookup"}))
+    runner = LLMRunner(
+        NeverCalledProvider(),
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    context = AgentContext(task)
+    context.state.update({
+        "tool_invocation_repository": repository,
+        "execution_id": "orphan-result",
+        "_agent_attempt": 0,
+        "resume_tool_transcript": True,
+    })
+
+    with pytest.raises(RuntimeError, match="without a durable invocation"):
+        await runner.run(
+            Agent("worker", "Worker", "Verify.", tools=("lookup",)),
+            context,
+        )
+    repository.engine.dispose()
