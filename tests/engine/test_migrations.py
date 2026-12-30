@@ -14,7 +14,7 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
     engine = create_engine(database_url)
     try:
         inspector = inspect(engine)
-        assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints", "workflow_tool_invocations"}.issubset(
+        assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints", "workflow_tool_invocations", "workflow_agent_transcripts"}.issubset(
             set(inspector.get_table_names())
         )
         execution_columns = {item["name"] for item in inspector.get_columns("workflow_executions")}
@@ -32,6 +32,14 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
             "ix_workflow_tool_invocations_execution_id",
             "ix_workflow_tool_invocations_status",
         }.issubset(invocation_indexes)
+        transcript_columns = {item["name"] for item in inspector.get_columns("workflow_agent_transcripts")}
+        assert {
+            "transcript_id", "execution_id", "agent_id", "attempt_index",
+            "sequence", "message_json", "created_at",
+        }.issubset(transcript_columns)
+        assert {"ix_workflow_agent_transcripts_execution_id"}.issubset(
+            {item["name"] for item in inspector.get_indexes("workflow_agent_transcripts")}
+        )
         version_columns = {item["name"] for item in inspector.get_columns("workflow_definition_versions")}
         assert {"name", "version", "owner_id", "definition_json", "created_at"}.issubset(version_columns)
         assert {"ix_workflow_definition_versions_owner_id"}.issubset(
@@ -59,7 +67,7 @@ def test_initial_migration_can_be_downgraded(tmp_path):
 
     engine = create_engine(database_url)
     try:
-        assert not {"workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints", "workflow_tool_invocations"}.intersection(
+        assert not {"workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints", "workflow_tool_invocations", "workflow_agent_transcripts"}.intersection(
             set(inspect(engine).get_table_names())
         )
     finally:
