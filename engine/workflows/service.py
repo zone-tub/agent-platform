@@ -22,6 +22,7 @@ class ExecutionSnapshot:
     finished_at: datetime | None
     results: tuple[AgentResult, ...] = ()
     error: str | None = None
+    workflow_version: int = 1
 
 
 @dataclass(slots=True)
@@ -115,6 +116,7 @@ class WorkflowExecutionService:
             finished_at=data["finished_at"],
             results=tuple(AgentResult(item["agent_id"], item["output"], item.get("usage")) for item in data["results"]),
             error=data["error"],
+            workflow_version=data.get("workflow_version", 1),
         )
 
     async def start(self, definition: WorkflowDefinition, task: str, *, owner_id: str | None = None) -> str:
@@ -132,9 +134,10 @@ class WorkflowExecutionService:
             finished_at=None,
         )
         definition_data = self._definition_data(definition)
+        version = self.repository.save_definition(definition.name, definition_data, now)
+        snapshot = ExecutionSnapshot(**{**snapshot.__dict__, "workflow_version": version})
         record = _Execution(snapshot=snapshot, definition_data=definition_data, owner_id=owner_id)
         self._executions[execution_id] = record
-        self.repository.save_definition(definition.name, definition_data, now)
         self.repository.save_execution(snapshot, definition_data, owner_id)
         record.task_handle = asyncio.create_task(
             self._run(record, definition, task),
@@ -158,6 +161,7 @@ class WorkflowExecutionService:
         record.snapshot = ExecutionSnapshot(
             execution_id=current.execution_id,
             workflow_name=current.workflow_name,
+            workflow_version=current.workflow_version,
             status="running",
             task=current.task,
             started_at=current.started_at,
@@ -180,6 +184,7 @@ class WorkflowExecutionService:
             record.snapshot = ExecutionSnapshot(
                 execution_id=active.execution_id,
                 workflow_name=active.workflow_name,
+                workflow_version=active.workflow_version,
                 status="waiting_for_approval",
                 task=active.task,
                 started_at=active.started_at,
