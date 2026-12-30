@@ -363,14 +363,16 @@ async def test_service_restart_marks_inflight_workflow_interrupted(tmp_path):
     await entered.wait()
     assert first_service.get(execution_id).status == "running"
 
-    # Constructing a new service simulates a process restart: the old asyncio
-    # task cannot be resumed, so its durable snapshot must not remain active.
+    # Simulate an expired worker lease before constructing the replacement service.
+    lease = repository.get_execution_lease(execution_id)
+    assert lease is not None
+    assert repository.release_execution_lease(execution_id, lease["worker_id"]) is True
     restarted_service = WorkflowExecutionService(WaitingRunner(), repository)
     recovered = restarted_service.get(execution_id)
     assert recovered is not None
     assert recovered.status == "interrupted"
     assert recovered.finished_at is not None
-    assert recovered.error == "Execution interrupted by service restart."
+    assert recovered.error == "Execution interrupted because its worker lease expired or was missing."
 
     await first_service.cancel(execution_id)
     repository.engine.dispose()
