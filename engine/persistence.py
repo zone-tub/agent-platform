@@ -27,6 +27,7 @@ class WorkflowExecutionRecord(Base):
 
     execution_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     workflow_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    owner_id: Mapped[str | None] = mapped_column(String(255), index=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     task: Mapped[str] = mapped_column(Text, nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -87,11 +88,12 @@ class WorkflowRepository:
                 record.definition_json = json.dumps(definition)
                 record.updated_at = updated_at
 
-    def save_execution(self, snapshot: Any, definition: dict[str, Any]) -> None:
+    def save_execution(self, snapshot: Any, definition: dict[str, Any], owner_id: str | None = None) -> None:
         with self.sessions.begin() as session:
             record = session.get(WorkflowExecutionRecord, snapshot.execution_id)
             values = {
                 "workflow_name": snapshot.workflow_name,
+                "owner_id": owner_id if owner_id is not None else (record.owner_id if record is not None else None),
                 "status": snapshot.status,
                 "task": snapshot.task,
                 "started_at": snapshot.started_at,
@@ -197,6 +199,7 @@ class WorkflowRepository:
             return {
                 "execution_id": record.execution_id,
                 "workflow_name": record.workflow_name,
+                "owner_id": record.owner_id,
                 "status": record.status,
                 "task": record.task,
                 "started_at": record.started_at,
@@ -206,15 +209,19 @@ class WorkflowRepository:
                 "definition": json.loads(record.definition_json),
             }
 
-    def list_executions(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_executions(self, limit: int = 50, owner_id: str | None = None) -> list[dict[str, Any]]:
         with self.sessions() as session:
+            query = select(WorkflowExecutionRecord)
+            if owner_id is not None:
+                query = query.where(WorkflowExecutionRecord.owner_id == owner_id)
             records = session.scalars(
-                select(WorkflowExecutionRecord).order_by(WorkflowExecutionRecord.started_at.desc()).limit(limit)
+                query.order_by(WorkflowExecutionRecord.started_at.desc()).limit(limit)
             ).all()
             return [
                 {
                     "execution_id": item.execution_id,
                     "workflow_name": item.workflow_name,
+                    "owner_id": item.owner_id,
                     "status": item.status,
                     "task": item.task,
                     "started_at": item.started_at,
