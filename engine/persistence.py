@@ -1009,12 +1009,15 @@ class WorkflowRepository:
         approved: bool,
         decided_by: str | None = None,
         resolved_at: datetime | None = None,
+        status: str | None = None,
     ) -> dict[str, Any] | None:
         """Atomically resolve a pending approval from any API process."""
         if not isinstance(approved, bool):
             raise ValueError("approved must be a boolean.")
         timestamp = resolved_at or datetime.now(timezone.utc)
-        status = "approved" if approved else "rejected"
+        status = status or ("approved" if approved else "rejected")
+        if status not in {"approved", "rejected", "cancelled"}:
+            raise ValueError("Unsupported approval resolution status.")
         with self.sessions.begin() as session:
             result = session.execute(
                 update(ToolApprovalRecord)
