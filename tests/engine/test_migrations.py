@@ -17,7 +17,9 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
         assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals"}.issubset(
             set(inspector.get_table_names())
         )
-        assert {"ix_workflow_executions_workflow_name", "ix_workflow_executions_status"}.issubset(
+        execution_columns = {item["name"] for item in inspector.get_columns("workflow_executions")}
+        assert "owner_id" in execution_columns
+        assert {"ix_workflow_executions_workflow_name", "ix_workflow_executions_status", "ix_workflow_executions_owner_id"}.issubset(
             {item["name"] for item in inspector.get_indexes("workflow_executions")}
         )
     finally:
