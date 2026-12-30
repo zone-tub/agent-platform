@@ -515,6 +515,7 @@ class WorkflowRepository:
                         (WorkflowAgentSlotRecord.worker_id.is_(None))
                         | (WorkflowAgentSlotRecord.expires_at <= timestamp),
                     )
+                    .execution_options(synchronize_session=False)
                     .values(
                         execution_id=execution_id,
                         agent_id=agent_id,
@@ -574,14 +575,23 @@ class WorkflowRepository:
                     WorkflowAgentSlotRecord.slot_number
                 )
             ).all()
+            def as_utc(value: datetime | None) -> datetime | None:
+                if value is None:
+                    return None
+                return (
+                    value.replace(tzinfo=timezone.utc)
+                    if value.tzinfo is None
+                    else value.astimezone(timezone.utc)
+                )
+
             return tuple(
                 {
                     "slot_number": item.slot_number,
                     "execution_id": item.execution_id,
                     "agent_id": item.agent_id,
                     "worker_id": item.worker_id,
-                    "heartbeat_at": item.heartbeat_at,
-                    "expires_at": item.expires_at,
+                    "heartbeat_at": as_utc(item.heartbeat_at),
+                    "expires_at": as_utc(item.expires_at),
                 }
                 for item in records
             )
