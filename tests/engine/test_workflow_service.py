@@ -744,7 +744,13 @@ async def test_service_global_concurrency_limit_applies_across_workflows():
             active -= 1
             return AgentResult(agent.id, "done")
 
-    service = WorkflowExecutionService(ConcurrentRunner(), max_concurrent_agents=2)
+    from engine.persistence import WorkflowRepository
+
+    service = WorkflowExecutionService(
+        ConcurrentRunner(),
+        WorkflowRepository("sqlite:///:memory:"),
+        max_concurrent_agents=2,
+    )
     definition = WorkflowDefinition(
         name="Cross-run limit",
         mode="parallel",
