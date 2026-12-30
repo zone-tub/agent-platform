@@ -1,7 +1,7 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Awaitable, Callable
 from uuid import uuid4
 
 
@@ -31,7 +31,13 @@ class ApprovalManager:
         self._by_execution: dict[str, list[str]] = {}
 
     async def request(
-        self, execution_id: str, agent_id: str, tool_name: str, arguments: dict[str, Any]
+        self,
+        execution_id: str,
+        agent_id: str,
+        tool_name: str,
+        arguments: dict[str, Any],
+        *,
+        on_created: Callable[[ApprovalRequest], Awaitable[None]] | None = None,
     ) -> bool:
         approval_id = str(uuid4())
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
@@ -47,9 +53,28 @@ class ApprovalManager:
         self._requests[approval_id] = _PendingApproval(request, future)
         self._by_execution.setdefault(execution_id, []).append(approval_id)
         try:
+            if on_created is not None:
+                await on_created(request)
             return await future
         except asyncio.CancelledError:
+            pending = self._requests.get(approval_id)
+            if pending is not None and pending.request.status == "pending":
+                pending.request = ApprovalRequest(
+                    approval_id=request.approval_id,
+                    execution_id=request.execution_id,
+                    agent_id=request.agent_id,
+                    tool_name=request.tool_name,
+                    arguments=request.arguments,
+                    status="cancelled",
+                    created_at=request.created_at,
+                    resolved_at=datetime.now(timezone.utc),
+                )
+            raise
+        except Exception:
             self._requests.pop(approval_id, None)
+            ids = self._by_execution.get(execution_id, [])
+            if approval_id in ids:
+                ids.remove(approval_id)
             raise
 
     def list_for_execution(self, execution_id: str) -> tuple[ApprovalRequest, ...]:
@@ -57,6 +82,12 @@ class ApprovalManager:
             self._requests[item].request
             for item in self._by_execution.get(execution_id, ())
             if item in self._requests
+        )
+
+    def has_pending(self, execution_id: str) -> bool:
+        return any(
+            request.status == "pending"
+            for request in self.list_for_execution(execution_id)
         )
 
     def decide(self, approval_id: str, approved: bool) -> ApprovalRequest | None:
