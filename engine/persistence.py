@@ -85,7 +85,7 @@ class WorkflowRepository:
                 "finished_at": snapshot.finished_at,
                 "definition_json": json.dumps(definition),
                 "results_json": json.dumps(
-                    [{"agent_id": item.agent_id, "output": item.output} for item in snapshot.results],
+                    [{"agent_id": item.agent_id, "output": item.output, "usage": item.usage} for item in snapshot.results],
                     default=str,
                 ),
                 "error": snapshot.error,
