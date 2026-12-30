@@ -8,6 +8,7 @@ from engine.agents.base import AgentResult, AgentRunner
 from engine.events import RuntimeEvent
 from engine.execution import ParallelExecutor, SequentialExecutor
 from engine.workflows.models import WorkflowDefinition, WorkflowMode
+from engine.persistence import WorkflowRepository
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,9 +32,40 @@ class _Execution:
 
 
 class WorkflowExecutionService:
-    def __init__(self, runner: AgentRunner):
+    def __init__(self, runner: AgentRunner, repository: WorkflowRepository | None = None):
         self.runner = runner
+        self.repository = repository or WorkflowRepository()
         self._executions: dict[str, _Execution] = {}
+
+    @staticmethod
+    def _definition_data(definition: WorkflowDefinition) -> dict[str, Any]:
+        return {
+            "name": definition.name,
+            "mode": definition.mode.value,
+            "agents": [
+                {
+                    "id": agent.id,
+                    "name": agent.name,
+                    "instructions": agent.instructions,
+                    "model": agent.model,
+                    "tools": list(agent.tools),
+                }
+                for agent in definition.agents
+            ],
+        }
+
+    @staticmethod
+    def _snapshot_from_data(data: dict[str, Any]) -> ExecutionSnapshot:
+        return ExecutionSnapshot(
+            execution_id=data["execution_id"],
+            workflow_name=data["workflow_name"],
+            status=data["status"],
+            task=data["task"],
+            started_at=data["started_at"],
+            finished_at=data["finished_at"],
+            results=tuple(AgentResult(item["agent_id"], item["output"]) for item in data["results"]),
+            error=data["error"],
+        )
 
     async def start(self, definition: WorkflowDefinition, task: str) -> str:
         if not task.strip():
@@ -51,6 +83,9 @@ class WorkflowExecutionService:
         )
         record = _Execution(snapshot=snapshot)
         self._executions[execution_id] = record
+        definition_data = self._definition_data(definition)
+        self.repository.save_definition(definition.name, definition_data, now)
+        self.repository.save_execution(snapshot, definition_data)
         record.task_handle = asyncio.create_task(
             self._run(record, definition, task),
             name=f"workflow-{execution_id}",
@@ -59,6 +94,7 @@ class WorkflowExecutionService:
 
     async def _publish(self, record: _Execution, event: RuntimeEvent) -> None:
         record.events.append(event)
+        self.repository.save_event(record.snapshot.execution_id, event)
         for queue in tuple(record.subscribers):
             await queue.put(event)
 
@@ -77,6 +113,7 @@ class WorkflowExecutionService:
             started_at=current.started_at,
             finished_at=None,
         )
+        self.repository.save_execution(record.snapshot, self._definition_data(definition))
 
         async def on_event(event: RuntimeEvent) -> None:
             await self._publish(record, event)
@@ -97,6 +134,7 @@ class WorkflowExecutionService:
                 finished_at=datetime.now(timezone.utc),
                 results=tuple(results),
             )
+            self.repository.save_execution(record.snapshot, self._definition_data(definition))
         except asyncio.CancelledError:
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
@@ -106,6 +144,7 @@ class WorkflowExecutionService:
                 started_at=current.started_at,
                 finished_at=datetime.now(timezone.utc),
             )
+            self.repository.save_execution(record.snapshot, self._definition_data(definition))
             raise
         except Exception as exc:
             record.snapshot = ExecutionSnapshot(
@@ -117,23 +156,29 @@ class WorkflowExecutionService:
                 finished_at=datetime.now(timezone.utc),
                 error=str(exc),
             )
+            self.repository.save_execution(record.snapshot, self._definition_data(definition))
         finally:
             for queue in tuple(record.subscribers):
                 await queue.put(None)
 
     def get(self, execution_id: str) -> ExecutionSnapshot | None:
         record = self._executions.get(execution_id)
-        return record.snapshot if record else None
+        if record:
+            return record.snapshot
+        persisted = self.repository.get_execution(execution_id)
+        return self._snapshot_from_data(persisted) if persisted else None
 
     def events(self, execution_id: str, after: int = 0) -> tuple[RuntimeEvent, ...] | None:
         record = self._executions.get(execution_id)
-        if record is None:
-            return None
-        return tuple(record.events[after:])
+        if record is not None:
+            return tuple(record.events[after:])
+        return self.repository.get_events(execution_id, after)
 
     async def stream(self, execution_id: str):
         record = self._executions.get(execution_id)
         if record is None:
+            for event in self.repository.get_events(execution_id) or ():
+                yield event
             return
         queue: asyncio.Queue[RuntimeEvent | None] = asyncio.Queue()
         record.subscribers.add(queue)
@@ -149,6 +194,9 @@ class WorkflowExecutionService:
                 yield event
         finally:
             record.subscribers.discard(queue)
+
+    def list_executions(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self.repository.list_executions(limit)
 
     async def cancel(self, execution_id: str) -> bool:
         record = self._executions.get(execution_id)
