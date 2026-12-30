@@ -14,7 +14,10 @@ class GraphExecutor(SequentialExecutor):
     def __init__(self, runner: AgentRunner, on_event: EventHandler | None = None):
         super().__init__(runner, on_event)
 
-    async def run(self, task: str, agents: Sequence[Agent]) -> list[AgentResult]:
+    async def run(
+        self, task: str, agents: Sequence[Agent],
+        completed_results: Sequence[AgentResult] = (),
+    ) -> list[AgentResult]:
         if not task.strip():
             raise WorkflowValidationError("Task must not be empty.")
         if not agents:
@@ -25,10 +28,18 @@ class GraphExecutor(SequentialExecutor):
 
         workflow_id = str(uuid4())
         by_id = {agent.id: agent for agent in agents}
-        remaining = set(by_id)
-        completed: set[str] = set()
-        outputs: dict[str, object] = {}
-        results: dict[str, AgentResult] = {}
+        restored = {item.agent_id: item for item in completed_results}
+        unknown = set(restored) - set(ids)
+        if unknown:
+            raise WorkflowValidationError(
+                f"Checkpoint results reference unknown agents: {sorted(unknown)}."
+            )
+        remaining = set(by_id) - set(restored)
+        completed: set[str] = set(restored)
+        outputs: dict[str, object] = {
+            agent_id: result.output for agent_id, result in restored.items()
+        }
+        results: dict[str, AgentResult] = dict(restored)
         await self._emit("workflow.started", workflow_id, task=task, agent_count=len(agents))
 
         try:
