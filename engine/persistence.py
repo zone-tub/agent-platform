@@ -60,6 +60,7 @@ class ToolApprovalRecord(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decided_by: Mapped[str | None] = mapped_column(String(255))
 
 
 class WorkflowRepository:
@@ -122,6 +123,7 @@ class WorkflowRepository:
                 "status": approval.status,
                 "created_at": approval.created_at,
                 "resolved_at": approval.resolved_at,
+                "decided_by": approval.decided_by,
             }
             if record is None:
                 session.add(ToolApprovalRecord(approval_id=approval.approval_id, **values))
@@ -146,6 +148,7 @@ class WorkflowRepository:
                     "status": item.status,
                     "created_at": item.created_at,
                     "resolved_at": item.resolved_at,
+                    "decided_by": item.decided_by,
                 }
                 for item in records
             )
