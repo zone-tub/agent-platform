@@ -287,6 +287,29 @@ class WorkflowRepository:
             ]
 
     def save_execution(self, snapshot: Any, definition: dict[str, Any], owner_id: str | None = None) -> None:
+        with self.sessions.begin() as session:
+            record = session.get(WorkflowExecutionRecord, snapshot.execution_id)
+            values = {
+                "workflow_name": snapshot.workflow_name,
+                "workflow_version": snapshot.workflow_version,
+                "owner_id": owner_id if owner_id is not None else (record.owner_id if record is not None else None),
+                "status": snapshot.status,
+                "task": snapshot.task,
+                "started_at": snapshot.started_at,
+                "finished_at": snapshot.finished_at,
+                "definition_json": json.dumps(definition),
+                "results_json": json.dumps(
+                    [{"agent_id": item.agent_id, "output": item.output, "usage": item.usage} for item in snapshot.results],
+                    default=str,
+                ),
+                "error": snapshot.error,
+            }
+            if record is None:
+                session.add(WorkflowExecutionRecord(execution_id=snapshot.execution_id, **values))
+            else:
+                for key, value in values.items():
+                    setattr(record, key, value)
+
     def save_approval(self, approval: Any) -> None:
         with self.sessions.begin() as session:
             record = session.get(ToolApprovalRecord, approval.approval_id)
