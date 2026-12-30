@@ -318,8 +318,12 @@ class WorkflowExecutionService:
             return None
         return self.approval_manager.list_for_execution(execution_id)
 
-    async def decide_approval(self, approval_id: str, approved: bool) -> ApprovalRequest | None:
-        request = self.approval_manager.decide(approval_id, approved)
+    async def decide_approval(
+        self, approval_id: str, approved: bool, *, decided_by: str | None = None
+    ) -> ApprovalRequest | None:
+        request = self.approval_manager.decide(
+            approval_id, approved, decided_by=decided_by
+        )
         if request is None:
             return None
         record = self._executions.get(request.execution_id)
@@ -330,7 +334,7 @@ class WorkflowExecutionService:
                     name="tool.approval.resolved",
                     workflow_id=request.execution_id,
                     agent_id=request.agent_id,
-                    data={"approval_id": request.approval_id, "tool_name": request.tool_name, "decision": request.status},
+                    data={"approval_id": request.approval_id, "tool_name": request.tool_name, "decision": request.status, "decided_by": request.decided_by},
                 ),
             )
             if not self.approval_manager.has_pending(request.execution_id) and record.snapshot.status == "waiting_for_approval":
