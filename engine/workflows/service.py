@@ -325,6 +325,11 @@ class WorkflowExecutionService:
             return
         while True:
             await asyncio.sleep(self.lease_heartbeat_interval_seconds)
+            if self.repository.is_execution_cancel_requested(record.snapshot.execution_id):
+                record.cancel_requested = True
+                if record.task_handle is not None and not record.task_handle.done():
+                    record.task_handle.cancel()
+                return
             try:
                 renewed = self.repository.renew_execution_lease(
                     record.snapshot.execution_id,
@@ -603,7 +608,7 @@ class WorkflowExecutionService:
                 results=current.results,
                 error=(
                     "Worker execution lease was lost; execution stopped to prevent concurrent work."
-                    if record.lease_lost else None
+                    if record.lease_lost else "Execution cancelled by request." if record.cancel_requested else None
                 ),
             )
             if not record.lease_lost:
