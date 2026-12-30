@@ -641,3 +641,46 @@ async def test_api_returns_persisted_workflow_event_history():
     assert completed["agent_id"] == "worker"
     assert completed["data"]["duration_seconds"] >= 0
     assert any(event["name"] == "workflow.completed" for event in events)
+
+
+
+@pytest.mark.asyncio
+async def test_event_stream_does_not_duplicate_events_arriving_during_replay():
+    entered_runner = asyncio.Event()
+    release_runner = asyncio.Event()
+
+    class GatedRunner:
+        async def run(self, agent, context):
+            entered_runner.set()
+            await release_runner.wait()
+            return AgentResult(agent.id, "done")
+
+    service = WorkflowExecutionService(GatedRunner())
+    definition = WorkflowDefinition(
+        name="Stream race",
+        agents=(Agent("worker", "Worker", "Wait"),),
+    )
+    execution_id = await service.start(definition, "Exercise stream replay")
+    while not service.events(execution_id):
+        await asyncio.sleep(0)
+
+    stream = service.stream(execution_id)
+    first_event = await anext(stream)
+    assert first_event.name == "workflow.started"
+
+    await entered_runner.wait()
+    # The stream is paused after yielding the first replayed event. New events
+    # must be delivered from the subscriber queue exactly once.
+    release_runner.set()
+    received = [first_event]
+    async for event in stream:
+        received.append(event)
+
+    names = [event.name for event in received]
+    assert names == [
+        "workflow.started",
+        "agent.started",
+        "agent.completed",
+        "workflow.completed",
+    ]
+    assert len(names) == len(set((event.name, event.agent_id) for event in received))
