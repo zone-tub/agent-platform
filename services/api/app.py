@@ -439,7 +439,7 @@ def create_app(
     async def start_workflow(
         request: WorkflowRunRequest,
         authorization: str | None = Header(default=None),
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         principal = authenticate_api_key(authorization)
         service = application.state.workflow_service
         if service is None:
