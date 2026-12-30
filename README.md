@@ -216,6 +216,7 @@ Workflow definitions support two runtime safety controls:
 
 - `max_concurrency` limits how many agents from one workflow can actively call the runner at once. It defaults to `10` and must be a positive integer.
 - `timeout_seconds` sets an optional wall-clock deadline for the complete workflow. When the deadline expires, active agent tasks are cancelled, the execution is persisted with status `timed_out`, and a `workflow.timed_out` event is emitted.
+- `AGENT_PLATFORM_MAX_CONCURRENT_AGENTS` sets a service-wide cap shared by all workflow runs handled by one API process (default: `50`). Each workflow's `max_concurrency` is also enforced, so the effective limit is the lower of the two. In a multi-process deployment, each process has its own cap; use infrastructure-level limits for a cluster-wide ceiling.
 
 Example workflow request:
 
