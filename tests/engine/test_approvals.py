@@ -491,3 +491,35 @@ def test_api_key_rejects_invalid_lifecycle_configuration(validity):
     token = "invalid-lifecycle-key-with-more-than-32-chars"
     with pytest.raises(ValueError):
         create_app(api_keys={token: {"subject": "user-1", "roles": [], **validity}})
+
+
+
+@pytest.mark.asyncio
+async def test_api_key_rotation_accepts_new_key_and_rejects_revoked_key():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    old_key = "old-api-key-for-rotation-with-more-than-32-chars"
+    new_key = "new-api-key-for-rotation-with-more-than-32-chars"
+    app = create_app(
+        WorkflowExecutionService(type("Runner", (), {"run": lambda self, agent, context: None})()),
+        api_keys={
+            old_key: {"subject": "service-user", "roles": [], "revoked": True},
+            new_key: {"subject": "service-user", "roles": []},
+        },
+    )
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        old_response = await client.get("/workflows/runs", headers={"Authorization": f"Bearer {old_key}"})
+        new_response = await client.get("/workflows/runs", headers={"Authorization": f"Bearer {new_key}"})
+
+    assert old_response.status_code == 401
+    assert new_response.status_code == 200
+
+
+@pytest.mark.parametrize("revoked", ["true", 1, None])
+def test_api_key_revocation_flag_must_be_boolean(revoked):
+    from services.api.app import create_app
+
+    token = "invalid-revocation-key-with-more-than-32-chars"
+    with pytest.raises(ValueError):
+        create_app(api_keys={token: {"subject": "user-1", "roles": [], "revoked": revoked}})
