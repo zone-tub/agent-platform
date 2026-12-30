@@ -164,6 +164,85 @@ async def test_approval_api_requires_token_and_exposes_pending_decisions():
 
 
 
+def test_approval_argument_redaction_handles_nested_sensitive_fields():
+    from services.api.app import redact_approval_arguments, DEFAULT_APPROVAL_REDACTED_FIELDS
+
+    original = {
+        "api_key": "top-secret",
+        "nested": {
+            "Authorization": "Bearer hidden",
+            "safe_value": "visible",
+            "items": [{"refreshToken": "refresh-secret", "label": "public"}],
+        },
+    }
+    redacted = redact_approval_arguments(original, DEFAULT_APPROVAL_REDACTED_FIELDS)
+
+    assert redacted == {
+        "api_key": "[REDACTED]",
+        "nested": {
+            "Authorization": "[REDACTED]",
+            "safe_value": "visible",
+            "items": [{"refreshToken": "[REDACTED]", "label": "public"}],
+        },
+    }
+    assert original["api_key"] == "top-secret"
+    assert original["nested"]["items"][0]["refreshToken"] == "refresh-secret"
+
+
+@pytest.mark.asyncio
+async def test_approval_api_redacts_secrets_but_preserves_tool_arguments():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    supplied_arguments = {
+        "api_key": "private-api-key",
+        "settings": {"password": "private-password", "region": "west"},
+    }
+
+    class ApprovalAwareRunner:
+        async def run(self, agent, context):
+            approved = await context.state["approval_handler"](
+                agent.id, "publish", supplied_arguments
+            )
+            return AgentResult(agent.id, "published" if approved else "blocked")
+
+    service = WorkflowExecutionService(ApprovalAwareRunner())
+    execution_id = await service.start(
+        WorkflowDefinition("Redaction", (Agent("publisher", "Publisher", "Publish"),)),
+        "Publish",
+        owner_id="reviewer-redaction",
+    )
+    token = "redaction-test-key-with-more-than-32-characters"
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(
+            service,
+            api_keys={token: {"subject": "reviewer-redaction", "roles": ["approver"]}},
+        )),
+        base_url="http://test",
+    ) as client:
+        for _ in range(100):
+            if service.approvals(execution_id):
+                break
+            await asyncio.sleep(0.005)
+        response = await client.get(
+            f"/workflows/runs/{execution_id}/approvals",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 200
+    displayed = response.json()[0]["arguments"]
+    assert displayed == {
+        "api_key": "[REDACTED]",
+        "settings": {"password": "[REDACTED]", "region": "west"},
+    }
+    persisted = service.approvals(execution_id)[0].arguments
+    assert persisted == supplied_arguments
+    assert "private-api-key" not in response.text
+    assert "private-password" not in response.text
+
+    await service.cancel(execution_id)
+
+
 @pytest.mark.asyncio
 async def test_cancelled_approval_is_retained_in_history():
     manager = ApprovalManager()
