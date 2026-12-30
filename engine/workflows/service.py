@@ -10,7 +10,7 @@ from engine.execution import GraphExecutor, ParallelExecutor, SequentialExecutor
 from engine.workflows.models import WorkflowDefinition, WorkflowMode
 from engine.persistence import WorkflowRepository
 from engine.tools.approvals import ApprovalManager, ApprovalRequest
-from engine.tools.executor import arguments_fingerprint
+from engine.tools.executor import ToolInvocationRecoveryError, arguments_fingerprint
 from engine.agents.llm_runner import ToolTranscriptRecoveryError
 
 
@@ -551,10 +551,12 @@ class WorkflowExecutionService:
                 self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
             raise
         except ToolTranscriptRecoveryError as exc:
+            lease_lost = "worker lease" in str(exc).lower()
+            record.lease_lost = record.lease_lost or lease_lost
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
-                workflow_version=current.workflow_version,
+                workflow_version=current.workflow_name,
                 status="interrupted",
                 task=task,
                 started_at=current.started_at,
@@ -562,10 +564,18 @@ class WorkflowExecutionService:
                 results=current.results,
                 error=str(exc),
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+            if not lease_lost:
+                self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
         except Exception as exc:
             recovery_error = exc if isinstance(exc, ToolTranscriptRecoveryError) else exc.__cause__
-            if isinstance(recovery_error, ToolTranscriptRecoveryError):
+            lease_error = (
+                recovery_error
+                if isinstance(recovery_error, (ToolTranscriptRecoveryError, ToolInvocationRecoveryError))
+                and "worker lease" in str(recovery_error).lower()
+                else None
+            )
+            if isinstance(recovery_error, ToolTranscriptRecoveryError) or lease_error is not None:
+                record.lease_lost = record.lease_lost or lease_error is not None
                 record.snapshot = ExecutionSnapshot(
                     execution_id=current.execution_id,
                     workflow_name=current.workflow_name,
@@ -577,6 +587,8 @@ class WorkflowExecutionService:
                     results=current.results,
                     error=str(recovery_error),
                 )
+                if lease_error is None:
+                    self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
             else:
                 record.snapshot = ExecutionSnapshot(
                     execution_id=current.execution_id,
@@ -588,7 +600,7 @@ class WorkflowExecutionService:
                     finished_at=datetime.now(timezone.utc),
                     error=str(exc),
                 )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+                self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
         finally:
             heartbeat_task.cancel()
             await asyncio.gather(heartbeat_task, return_exceptions=True)
