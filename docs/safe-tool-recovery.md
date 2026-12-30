@@ -92,9 +92,9 @@ Otherwise return a conflict and leave the workflow interrupted for manual reconc
 
 ## Required failure-injection tests
 
-- Crash after a tool-call response is stored but before any invocation starts.
-- Crash after invocation is marked running but before the handler is called.
-- Crash after the external handler succeeds but before its output is persisted.
+- Crash after a tool-call response is stored but before any invocation starts; replay should safely start the prepared operation.
+- Crash after invocation is marked running but before the handler is called; non-idempotent replay must remain blocked.
+- Crash after the external handler succeeds but before its output is persisted; non-idempotent replay must remain blocked, while an opted-in idempotent handler must retry with the same key and deduplicate the side effect.
 - Retry an idempotent handler with the same key and verify downstream deduplication.
 - Attempt to replay with changed arguments or tool name and verify fail-closed behavior.
 - Reuse a succeeded invocation and verify the handler is not called again.
