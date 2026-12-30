@@ -1,10 +1,11 @@
 import json
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, Integer, String, Text, UniqueConstraint, create_engine, select
+from sqlalchemy import CheckConstraint, DateTime, Integer, String, Text, UniqueConstraint, create_engine, select, update, delete
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from engine.agents.base import AgentResult
@@ -47,6 +48,15 @@ class WorkflowExecutionRecord(Base):
     definition_json: Mapped[str] = mapped_column(Text, nullable=False)
     results_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class WorkflowExecutionLeaseRecord(Base):
+    __tablename__ = "workflow_execution_leases"
+
+    execution_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    worker_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
 
 class WorkflowAgentCheckpointRecord(Base):
@@ -380,6 +390,107 @@ class WorkflowRepository:
             else:
                 for key, value in values.items():
                     setattr(record, key, value)
+
+    def acquire_execution_lease(
+        self,
+        execution_id: str,
+        worker_id: str,
+        ttl_seconds: float,
+        now: datetime | None = None,
+    ) -> bool:
+        """Acquire an absent/expired lease, or renew the caller's existing lease."""
+        if not worker_id.strip():
+            raise ValueError("worker_id must not be empty.")
+        if ttl_seconds <= 0:
+            raise ValueError("ttl_seconds must be positive.")
+        timestamp = now or datetime.now(timezone.utc)
+        expires_at = timestamp + timedelta(seconds=ttl_seconds)
+        try:
+            with self.sessions.begin() as session:
+                result = session.execute(
+                    update(WorkflowExecutionLeaseRecord)
+                    .where(
+                        WorkflowExecutionLeaseRecord.execution_id == execution_id,
+                        WorkflowExecutionLeaseRecord.expires_at <= timestamp,
+                    )
+                    .values(
+                        worker_id=worker_id,
+                        heartbeat_at=timestamp,
+                        expires_at=expires_at,
+                    )
+                )
+                if result.rowcount == 1:
+                    return True
+                current = session.get(WorkflowExecutionLeaseRecord, execution_id)
+                if current is not None:
+                    if current.worker_id != worker_id:
+                        return False
+                    current.heartbeat_at = timestamp
+                    current.expires_at = expires_at
+                    return True
+                session.add(WorkflowExecutionLeaseRecord(
+                    execution_id=execution_id,
+                    worker_id=worker_id,
+                    heartbeat_at=timestamp,
+                    expires_at=expires_at,
+                ))
+                session.flush()
+                return True
+        except IntegrityError:
+            # Another worker inserted the first lease concurrently.
+            return False
+
+    def renew_execution_lease(
+        self,
+        execution_id: str,
+        worker_id: str,
+        ttl_seconds: float,
+        now: datetime | None = None,
+    ) -> bool:
+        if ttl_seconds <= 0:
+            raise ValueError("ttl_seconds must be positive.")
+        timestamp = now or datetime.now(timezone.utc)
+        with self.sessions.begin() as session:
+            result = session.execute(
+                update(WorkflowExecutionLeaseRecord)
+                .where(
+                    WorkflowExecutionLeaseRecord.execution_id == execution_id,
+                    WorkflowExecutionLeaseRecord.worker_id == worker_id,
+                )
+                .values(
+                    heartbeat_at=timestamp,
+                    expires_at=timestamp + timedelta(seconds=ttl_seconds),
+                )
+            )
+            return result.rowcount == 1
+
+    def release_execution_lease(self, execution_id: str, worker_id: str) -> bool:
+        with self.sessions.begin() as session:
+            result = session.execute(
+                delete(WorkflowExecutionLeaseRecord).where(
+                    WorkflowExecutionLeaseRecord.execution_id == execution_id,
+                    WorkflowExecutionLeaseRecord.worker_id == worker_id,
+                )
+            )
+            return result.rowcount == 1
+
+    def get_execution_lease(self, execution_id: str) -> dict[str, Any] | None:
+        with self.sessions() as session:
+            item = session.get(WorkflowExecutionLeaseRecord, execution_id)
+            if item is None:
+                return None
+            def as_utc(value: datetime) -> datetime:
+                return (
+                    value.replace(tzinfo=timezone.utc)
+                    if value.tzinfo is None
+                    else value.astimezone(timezone.utc)
+                )
+            return {
+                "execution_id": item.execution_id,
+                "worker_id": item.worker_id,
+                "heartbeat_at": as_utc(item.heartbeat_at),
+                "expires_at": as_utc(item.expires_at),
+            }
 
     def save_agent_checkpoint(
         self, execution_id: str, result: AgentResult, completed_at: datetime | None = None
