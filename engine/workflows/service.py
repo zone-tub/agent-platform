@@ -232,6 +232,7 @@ class WorkflowExecutionService:
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
+                workflow_version=current.workflow_version,
                 status="completed",
                 task=task,
                 started_at=current.started_at,
@@ -252,6 +253,7 @@ class WorkflowExecutionService:
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
+                workflow_version=current.workflow_version,
                 status="timed_out",
                 task=task,
                 started_at=current.started_at,
@@ -263,6 +265,7 @@ class WorkflowExecutionService:
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
+                workflow_version=current.workflow_version,
                 status="cancelled",
                 task=task,
                 started_at=current.started_at,
@@ -274,6 +277,7 @@ class WorkflowExecutionService:
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
+                workflow_version=current.workflow_version,
                 status="failed",
                 task=task,
                 started_at=current.started_at,
