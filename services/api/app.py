@@ -6,6 +6,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from engine.agents.base import Agent
+from engine.runtime import create_default_workflow_service
 from engine.workflows import WorkflowDefinition, WorkflowExecutionService, WorkflowMode
 
 
@@ -121,7 +122,7 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
                     "agent_id": event.agent_id,
                     "data": event.data,
                 }
-                yield f"data: {json.dumps(payload, default=str)}\\n\\n"
+                yield f"data: {json.dumps(payload, default=str)}\n\n"
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")
 
@@ -137,4 +138,4 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
     return application
 
 
-app = create_app()
+app = create_app(create_default_workflow_service())
