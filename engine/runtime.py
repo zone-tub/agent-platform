@@ -41,10 +41,18 @@ def create_default_workflow_service(
     if timeout <= 0:
         raise ValueError("AGENT_PLATFORM_MODEL_TIMEOUT must be greater than zero.")
 
+    concurrency_text = env.get("AGENT_PLATFORM_MAX_CONCURRENT_AGENTS", "50")
+    try:
+        max_concurrent_agents = int(concurrency_text)
+    except ValueError as exc:
+        raise ValueError("AGENT_PLATFORM_MAX_CONCURRENT_AGENTS must be an integer.") from exc
+    if max_concurrent_agents < 1:
+        raise ValueError("AGENT_PLATFORM_MAX_CONCURRENT_AGENTS must be greater than zero.")
+
     provider = OpenAICompatibleProvider(
         base_url=base_url,
         api_key=api_key,
         timeout=timeout,
     )
     runner = LLMRunner(provider=provider, default_model=model)
-    return WorkflowExecutionService(runner)
+    return WorkflowExecutionService(runner, max_concurrent_agents=max_concurrent_agents)
