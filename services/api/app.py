@@ -1,6 +1,9 @@
 import json
 import hmac
 import os
+import hashlib
+import secrets
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -79,6 +82,13 @@ class ApprovalDecisionRequest(BaseModel):
     approved: bool
 
 
+class ApiKeyCreateRequest(BaseModel):
+    subject: str = Field(min_length=1, max_length=255)
+    roles: list[str] = Field(default_factory=list)
+    not_before: str | None = None
+    expires_at: str | None = None
+
+
 class WorkflowRunRequest(BaseModel):
     name: str
     task: str
@@ -86,6 +96,21 @@ class WorkflowRunRequest(BaseModel):
     agents: list[AgentRequest]
     max_concurrency: int = Field(default=10, ge=1)
     timeout_seconds: float | None = Field(default=None, gt=0)
+
+
+def _parse_api_key_timestamp(principal: dict[str, Any], field: str) -> datetime | None:
+    if field not in principal:
+        return None
+    raw_timestamp = principal[field]
+    if not isinstance(raw_timestamp, str):
+        raise ValueError(f"API key {field} must be an ISO 8601 timestamp string.")
+    try:
+        parsed = datetime.fromisoformat(raw_timestamp.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"API key {field} must be a valid ISO 8601 timestamp.") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ValueError(f"API key {field} must include a timezone.")
+    return parsed.astimezone(timezone.utc)
 
 
 def create_app(
@@ -110,6 +135,7 @@ def create_app(
             raise ValueError("AGENT_PLATFORM_API_KEYS must be valid JSON.") from exc
     if not isinstance(configured_keys, dict):
         raise ValueError("AGENT_PLATFORM_API_KEYS must be a JSON object.")
+    key_records: dict[str, dict[str, Any]] = {}
     for token, principal in configured_keys.items():
         if not isinstance(token, str) or len(token) < 32:
             raise ValueError("Every API key must be a string of at least 32 characters.")
@@ -123,35 +149,20 @@ def create_app(
             raise ValueError("Each API key must map to a subject and a list of roles.")
         if "revoked" in principal and not isinstance(principal["revoked"], bool):
             raise ValueError("API key revoked must be a boolean.")
-    revoked_api_keys = {
-        token for token, principal in configured_keys.items()
-        if principal.get("revoked", False)
-    }
-    api_key_validity: dict[str, dict[str, datetime | None]] = {}
-    for token, principal in configured_keys.items():
-        validity: dict[str, datetime | None] = {}
-        for field in ("not_before", "expires_at"):
-            if field not in principal:
-                validity[field] = None
-                continue
-            raw_timestamp = principal[field]
-            if not isinstance(raw_timestamp, str):
-                raise ValueError(f"API key {field} must be an ISO 8601 timestamp string.")
-            try:
-                parsed = datetime.fromisoformat(raw_timestamp.replace("Z", "+00:00"))
-            except ValueError as exc:
-                raise ValueError(f"API key {field} must be a valid ISO 8601 timestamp.") from exc
-            if parsed.tzinfo is None or parsed.utcoffset() is None:
-                raise ValueError(f"API key {field} must include a timezone.")
-            validity[field] = parsed.astimezone(timezone.utc)
-        not_before = validity["not_before"]
-        expires_at = validity["expires_at"]
-        if not_before is not None and expires_at is not None and not_before >= expires_at:
+        key_id = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+        key_records[key_id] = {
+            "key_id": key_id,
+            "token_digest": hashlib.sha256(token.encode("utf-8")).hexdigest(),
+            "principal": {key: value for key, value in principal.items() if key not in {"revoked", "not_before", "expires_at"}},
+            "not_before": _parse_api_key_timestamp(principal, "not_before"),
+            "expires_at": _parse_api_key_timestamp(principal, "expires_at"),
+            "revoked": principal.get("revoked", False),
+            "managed": False,
+        }
+        record = key_records[key_id]
+        if record["not_before"] is not None and record["expires_at"] is not None and record["not_before"] >= record["expires_at"]:
             raise ValueError("API key not_before must be earlier than expires_at.")
-        api_key_validity[token] = validity
-    application.state.api_keys = configured_keys
-    application.state.api_key_validity = api_key_validity
-    application.state.revoked_api_keys = revoked_api_keys
+    application.state.api_key_records = key_records
 
     configured_tool_roles = tool_approval_roles
     if configured_tool_roles is None:
@@ -175,28 +186,23 @@ def create_app(
     application.state.approval_redacted_fields = configured_redacted_fields
 
     def authenticate_api_key(provided: str | None) -> dict[str, Any]:
-        if not application.state.api_keys:
-            raise HTTPException(status_code=503, detail="Approval authentication is not configured.")
+        if not application.state.api_key_records:
+            raise HTTPException(status_code=503, detail="API-key authentication is not configured.")
         if not provided or not provided.startswith("Bearer "):
             raise HTTPException(status_code=401, detail="A Bearer API key is required.")
-        candidate = provided[7:]
-        principal = None
-        matched_token = None
-        for expected, identity in application.state.api_keys.items():
-            if hmac.compare_digest(candidate, expected):
-                principal = identity
-                matched_token = expected
-        if principal is None or matched_token is None or matched_token in application.state.revoked_api_keys:
+        candidate_digest = hashlib.sha256(provided[7:].encode("utf-8")).hexdigest()
+        matched = None
+        for record in application.state.api_key_records.values():
+            if hmac.compare_digest(candidate_digest, record["token_digest"]):
+                matched = record
+        if matched is None or matched["revoked"]:
             raise HTTPException(status_code=401, detail="Invalid or inactive API key.")
         now = datetime.now(timezone.utc)
-        validity = application.state.api_key_validity[matched_token]
-        not_before = validity["not_before"]
-        expires_at = validity["expires_at"]
-        if (not_before is not None and now < not_before) or (
-            expires_at is not None and now >= expires_at
+        if (matched["not_before"] is not None and now < matched["not_before"]) or (
+            matched["expires_at"] is not None and now >= matched["expires_at"]
         ):
             raise HTTPException(status_code=401, detail="Invalid or inactive API key.")
-        return principal
+        return matched["principal"]
 
     def authenticate_approver(provided: str | None) -> dict[str, Any]:
         principal = authenticate_api_key(provided)
@@ -226,6 +232,76 @@ def create_app(
     @application.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    def require_api_key_admin(principal: dict[str, Any]) -> None:
+        if "admin" not in set(principal["roles"]):
+            raise HTTPException(status_code=403, detail="An admin role is required.")
+
+    @application.get("/admin/api-keys", tags=["admin"])
+    async def list_api_keys(authorization: str | None = Header(default=None)) -> list[dict[str, Any]]:
+        principal = authenticate_api_key(authorization)
+        require_api_key_admin(principal)
+        return [
+            {
+                "key_id": record["key_id"],
+                "subject": record["principal"]["subject"],
+                "roles": record["principal"]["roles"],
+                "not_before": record["not_before"].isoformat() if record["not_before"] else None,
+                "expires_at": record["expires_at"].isoformat() if record["expires_at"] else None,
+                "revoked": record["revoked"],
+                "managed": record["managed"],
+            }
+            for record in application.state.api_key_records.values()
+        ]
+
+    @application.post("/admin/api-keys", tags=["admin"], status_code=201)
+    async def create_api_key(
+        request: ApiKeyCreateRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate_api_key(authorization)
+        require_api_key_admin(principal)
+        if not all(isinstance(role, str) and role.strip() for role in request.roles):
+            raise HTTPException(status_code=422, detail="Roles must be non-empty strings.")
+        try:
+            not_before = _parse_api_key_timestamp({"not_before": request.not_before}, "not_before") if request.not_before is not None else None
+            expires_at = _parse_api_key_timestamp({"expires_at": request.expires_at}, "expires_at") if request.expires_at is not None else None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not_before is not None and expires_at is not None and not_before >= expires_at:
+            raise HTTPException(status_code=422, detail="not_before must be earlier than expires_at.")
+        token = secrets.token_urlsafe(48)
+        key_id = uuid.uuid4().hex[:16]
+        application.state.api_key_records[key_id] = {
+            "key_id": key_id,
+            "token_digest": hashlib.sha256(token.encode("utf-8")).hexdigest(),
+            "principal": {"subject": request.subject.strip(), "roles": request.roles},
+            "not_before": not_before,
+            "expires_at": expires_at,
+            "revoked": False,
+            "managed": True,
+        }
+        return {
+            "key_id": key_id,
+            "api_key": token,
+            "subject": request.subject.strip(),
+            "roles": request.roles,
+            "not_before": not_before.isoformat() if not_before else None,
+            "expires_at": expires_at.isoformat() if expires_at else None,
+        }
+
+    @application.delete("/admin/api-keys/{key_id}", tags=["admin"])
+    async def revoke_api_key(
+        key_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate_api_key(authorization)
+        require_api_key_admin(principal)
+        record = application.state.api_key_records.get(key_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="API key not found.")
+        record["revoked"] = True
+        return {"key_id": key_id, "revoked": True}
 
     @application.post("/workflows/runs", tags=["workflows"], status_code=202)
     async def start_workflow(
