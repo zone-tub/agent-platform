@@ -792,6 +792,7 @@ class WorkflowRepository:
     def _validate_execution_lease(
         self, session, execution_id: str, worker_id: str, timestamp: datetime
     ) -> None:
+        session.get(WorkflowExecutionRecord, execution_id, with_for_update=True)
         lease = session.get(WorkflowExecutionLeaseRecord, execution_id, with_for_update=True)
         expires_at = (
             lease.expires_at.replace(tzinfo=timezone.utc)
@@ -1023,6 +1024,7 @@ class WorkflowRepository:
             now = datetime.now(timezone.utc)
             interrupted = 0
             for record in records:
+                session.get(WorkflowExecutionRecord, record.execution_id, with_for_update=True)
                 lease = session.get(
                     WorkflowExecutionLeaseRecord,
                     record.execution_id,
