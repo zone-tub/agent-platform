@@ -1732,3 +1732,96 @@ async def test_api_resumes_eligible_tool_workflow_with_owner_scoping(tmp_path):
     assert current.results[0].output == "API recovery complete."
     assert handler_calls == []
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_service_renews_execution_lease_while_agent_is_running(tmp_path):
+    from datetime import timedelta
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'lease-heartbeat.db'}")
+    entered = asyncio.Event()
+
+    class WaitingRunner:
+        async def run(self, agent, context):
+            entered.set()
+            await asyncio.Event().wait()
+
+    service = WorkflowExecutionService(
+        WaitingRunner(),
+        repository,
+        lease_ttl_seconds=0.12,
+        lease_heartbeat_interval_seconds=0.02,
+    )
+    definition = WorkflowDefinition(
+        name="Heartbeat",
+        agents=(Agent("worker", "Worker", "Wait."),),
+    )
+    execution_id = await service.start(definition, "Wait for a heartbeat.")
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    await asyncio.sleep(0.16)
+
+    lease = repository.get_execution_lease(execution_id)
+    assert lease is not None
+    assert lease["worker_id"] == service.worker_id
+    assert lease["expires_at"] > datetime.now(timezone.utc) + timedelta(seconds=0.04)
+
+    assert await service.cancel(execution_id) is True
+    assert repository.get_execution_lease(execution_id) is None
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_expired_worker_stops_when_another_service_takes_over(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'lease-takeover.db'}")
+    entered = asyncio.Event()
+
+    class WaitingRunner:
+        async def run(self, agent, context):
+            entered.set()
+            await asyncio.Event().wait()
+
+    class CompletedRunner:
+        async def run(self, agent, context):
+            return AgentResult(agent.id, "Completed by replacement worker.")
+
+    definition = WorkflowDefinition(
+        name="Lease takeover",
+        agents=(Agent("worker", "Worker", "Do the work."),),
+    )
+    first_service = WorkflowExecutionService(
+        WaitingRunner(),
+        repository,
+        lease_ttl_seconds=0.12,
+        lease_heartbeat_interval_seconds=0.02,
+    )
+    execution_id = await first_service.start(definition, "Run once.")
+    await asyncio.wait_for(entered.wait(), timeout=1)
+
+    lease = repository.get_execution_lease(execution_id)
+    assert lease is not None
+    assert repository.release_execution_lease(execution_id, lease["worker_id"]) is True
+
+    replacement_service = WorkflowExecutionService(
+        CompletedRunner(),
+        repository,
+        lease_ttl_seconds=1,
+        lease_heartbeat_interval_seconds=0.1,
+    )
+    assert replacement_service.get(execution_id).status == "interrupted"
+    assert await replacement_service.resume(execution_id) is True
+
+    for _ in range(200):
+        if replacement_service.get(execution_id).status in {"completed", "failed"}:
+            break
+        await asyncio.sleep(0.005)
+
+    assert replacement_service.get(execution_id).status == "completed"
+    for _ in range(100):
+        if first_service._executions[execution_id].task_handle.done():
+            break
+        await asyncio.sleep(0.005)
+
+    persisted = repository.get_execution(execution_id)
+    assert persisted["status"] == "completed"
+    assert repository.get_execution_lease(execution_id) is None
+    repository.engine.dispose()
