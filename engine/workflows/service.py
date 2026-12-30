@@ -340,6 +340,27 @@ class WorkflowExecutionService:
         definition: WorkflowDefinition,
         task: str,
     ) -> None:
+        if (
+            record.lease_worker_id is None
+            or not self.repository.renew_execution_lease(
+                record.snapshot.execution_id,
+                record.lease_worker_id,
+                self.lease_ttl_seconds,
+            )
+        ):
+            record.lease_lost = True
+            record.snapshot = ExecutionSnapshot(
+                execution_id=record.snapshot.execution_id,
+                workflow_name=record.snapshot.workflow_name,
+                workflow_version=record.snapshot.workflow_version,
+                status="interrupted",
+                task=task,
+                started_at=record.snapshot.started_at,
+                finished_at=None,
+                results=record.snapshot.results,
+                error="Worker lease was lost before execution could start.",
+            )
+            return
         heartbeat_task = asyncio.create_task(
             self._heartbeat_execution_lease(record),
             name=f"workflow-lease-heartbeat-{record.snapshot.execution_id}",
