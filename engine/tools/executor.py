@@ -71,12 +71,22 @@ class ToolExecutor:
                 raise ToolApprovalDenied(
                     f"Tool {call.tool_name!r} requires approval, but no approval handler is configured."
                 )
-            approval_result = await handler(
-                agent_id,
-                call.tool_name,
-                call.arguments,
-                call_index,
-            )
+            try:
+                handler_parameters = inspect.signature(handler).parameters.values()
+                accepts_call_index = any(
+                    item.kind == inspect.Parameter.VAR_POSITIONAL
+                    for item in handler_parameters
+                ) or len(inspect.signature(handler).parameters) >= 4
+            except (TypeError, ValueError):
+                accepts_call_index = True
+            if accepts_call_index:
+                approval_result = await handler(
+                    agent_id, call.tool_name, call.arguments, call_index
+                )
+            else:
+                approval_result = await handler(
+                    agent_id, call.tool_name, call.arguments
+                )
             if not approval_result:
                 raise ToolApprovalDenied(
                     f"Execution of {call.tool_name!r} was not approved."
