@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from engine.agents import Agent, AgentContext, AgentResult
+from engine.execution import GraphExecutor
 from engine.execution import ParallelExecutor
 from engine.execution.errors import AgentExecutionError
 
@@ -87,3 +88,64 @@ async def test_external_cancellation_stops_parallel_workflow():
         await task
 
     assert cancelled.is_set()
+
+
+
+@pytest.mark.asyncio
+async def test_graph_executor_runs_independent_agents_concurrently_then_dependents():
+    active = 0
+    max_active = 0
+    completed = []
+
+    class GraphRunner:
+        async def run(self, agent, context):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.02)
+            active -= 1
+            completed.append(agent.id)
+            if agent.id == "writer":
+                assert set(context.state["agent_outputs"]) == {"research", "analysis"}
+            return AgentResult(agent.id, {"agent": agent.id})
+
+    agents = [
+        Agent("research", "Research", "Gather facts"),
+        Agent("analysis", "Analysis", "Analyze facts"),
+        Agent("writer", "Writer", "Write report", depends_on=("research", "analysis")),
+    ]
+    results = await GraphExecutor(GraphRunner()).run("Prepare a report", agents)
+
+    assert max_active == 2
+    assert set(completed[:2]) == {"research", "analysis"}
+    assert completed[2] == "writer"
+    assert [result.agent_id for result in results] == ["research", "analysis", "writer"]
+
+
+@pytest.mark.asyncio
+async def test_graph_executor_skips_condition_when_dependency_output_does_not_match():
+    events = []
+
+    async def collect(event):
+        events.append(event)
+
+    class Runner:
+        async def run(self, agent, context):
+            return AgentResult(agent.id, {"approved": False})
+
+    agents = [
+        Agent("reviewer", "Reviewer", "Review"),
+        Agent(
+            "writer",
+            "Writer",
+            "Write only if approved",
+            depends_on=("reviewer",),
+            condition=__import__("engine.agents", fromlist=["AgentCondition"]).AgentCondition(
+                "reviewer", "approved", True
+            ),
+        ),
+    ]
+    results = await GraphExecutor(Runner(), collect).run("Review", agents)
+
+    assert [result.agent_id for result in results] == ["reviewer"]
+    assert any(event.name == "agent.skipped" and event.agent_id == "writer" for event in events)
