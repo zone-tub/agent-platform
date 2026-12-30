@@ -91,6 +91,7 @@ The model provider currently supports OpenAI-compatible chat completion APIs. Th
 - Per-agent execution durations, attempt timing, retry timing, and failure timing in runtime events
 - Model token usage captured per agent, aggregated across tool-calling rounds, and persisted with execution results
 - Successful agent outputs and token usage persisted immediately as per-agent workflow checkpoints
+- Durable tool invocation ledger with stable invocation IDs, call-position uniqueness, argument fingerprints, lifecycle states, and optional idempotency keys
 - Queryable persisted workflow event history through the HTTP API
 - Immutable, numbered workflow-definition versions linked to each execution, plus execution snapshots, agent outputs, and runtime events
 
@@ -132,6 +133,8 @@ The API exposes workflow execution endpoints when a `WorkflowExecutionService` i
 
 ## Safe tool-call recovery
 
+The tool invocation ledger records each prepared, running, succeeded, or failed tool invocation with its execution and agent identity, call index, tool name, SHA-256 argument fingerprint, optional idempotency key, timestamps, and result/error. A call position cannot be reused with a different tool identity or argument fingerprint, and terminal transitions cannot be repeated. This ledger is the persistence foundation for recovery; it is not yet wired into tool execution and does not make tool-calling workflows resumable. An invocation left in `running` after a crash has an uncertain external outcome and must not be replayed automatically until idempotency and transcript recovery are implemented.
+
 Tool-calling workflows remain ineligible for automatic resume. The recovery design, including durable invocation records, stable idempotency keys, model/tool transcript replay, approval linkage, and failure-injection requirements, is documented in [docs/safe-tool-recovery.md](docs/safe-tool-recovery.md). This is a design proposal only; it does not change runtime behavior or claim exactly-once execution.
 
 ## Persistent workflow storage
@@ -148,7 +151,7 @@ Install the PostgreSQL driver with the project dependencies:
 python -m pip install -e ".[dev]"
 ```
 
-Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`, workflow ownership by `0003_execution_owner`, approval decision attribution by `0004_approval_decided_by`, persistent API-key records by `0005_api_keys`, API-key administration audit history by `0006_api_key_events`, immutable workflow-definition versions by `0007_workflow_versions`, owner-scoped workflow version history by `0008_workflow_version_owner`, safe legacy workflow-version owner backfill by `0009_backfill_workflow_version_owner`, and durable per-agent execution checkpoints by `0010_workflow_agent_checkpoints`. Apply migrations before starting the API or using a new database:
+Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`, workflow ownership by `0003_execution_owner`, approval decision attribution by `0004_approval_decided_by`, persistent API-key records by `0005_api_keys`, API-key administration audit history by `0006_api_key_events`, immutable workflow-definition versions by `0007_workflow_versions`, owner-scoped workflow version history by `0008_workflow_version_owner`, safe legacy workflow-version owner backfill by `0009_backfill_workflow_version_owner`, durable per-agent execution checkpoints by `0010_workflow_agent_checkpoints`, and durable tool invocation lifecycle records by `0011_workflow_tool_invocations`. Apply migrations before starting the API or using a new database:
 
 ```powershell
 python -m alembic upgrade head
