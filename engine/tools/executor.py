@@ -1,6 +1,7 @@
 import hashlib
 import inspect
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 from engine.tools.permissions import ApprovalHandler, ToolPermissions
@@ -80,7 +81,17 @@ class ToolExecutor:
                     f"Execution of {call.tool_name!r} was not approved."
                 )
 
+        if tool.supports_idempotency and tool.idempotency_key_parameter in call.arguments:
+            raise ValueError(
+                f"Tool arguments must not supply reserved idempotency parameter "
+                f"{tool.idempotency_key_parameter!r}."
+            )
+
         invocation = None
+        if tool.supports_idempotency and invocation_repository is None:
+            raise ValueError(
+                f"Idempotent tool {call.tool_name!r} requires durable invocation persistence."
+            )
         if invocation_repository is not None:
             if not execution_id or call_index is None:
                 raise ValueError(
@@ -102,22 +113,39 @@ class ToolExecutor:
                     tool_name=call.tool_name,
                     output=invocation["output"],
                 )
-            if invocation["status"] == "running":
-                raise ToolInvocationRecoveryError(
-                    f"Tool invocation {invocation['invocation_id']} is still marked running; "
-                    "its external outcome is unknown, so it will not be replayed."
+            if invocation["status"] in ("running", "failed"):
+                if not tool.supports_idempotency:
+                    detail = (
+                        "previously failed" if invocation["status"] == "failed"
+                        else "is still running"
+                    )
+                    raise ToolInvocationRecoveryError(
+                        f"Tool invocation {invocation['invocation_id']} {detail}; "
+                        "its external outcome is unknown and the registered tool has no "
+                        "idempotency contract, so it will not be replayed."
+                    )
+                age_seconds = (
+                    datetime.now(timezone.utc) - invocation["created_at"]
+                ).total_seconds()
+                if age_seconds >= tool.idempotency_retention_seconds:
+                    raise ToolInvocationRecoveryError(
+                        f"Tool invocation {invocation['invocation_id']} is older than the "
+                        "registered idempotency retention window and cannot be retried safely."
+                    )
+                invocation = invocation_repository.retry_tool_invocation(
+                    invocation["invocation_id"]
                 )
-            if invocation["status"] == "failed":
-                raise ToolInvocationRecoveryError(
-                    f"Tool invocation {invocation['invocation_id']} previously failed; "
-                    "its external outcome is unknown, so it will not be replayed."
+            elif invocation["status"] == "prepared":
+                invocation = invocation_repository.mark_tool_invocation_running(
+                    invocation["invocation_id"]
                 )
-            invocation_repository.mark_tool_invocation_running(
-                invocation["invocation_id"]
-            )
+
+        handler_arguments = dict(call.arguments)
+        if tool.supports_idempotency:
+            handler_arguments[tool.idempotency_key_parameter] = invocation["idempotency_key"]
 
         try:
-            output = tool.handler(**call.arguments)
+            output = tool.handler(**handler_arguments)
             if inspect.isawaitable(output):
                 output = await output
         except BaseException as exc:

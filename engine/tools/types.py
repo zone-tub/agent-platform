@@ -15,6 +15,9 @@ class Tool:
         "type": "object",
         "properties": {},
     })
+    supports_idempotency: bool = False
+    idempotency_key_parameter: str | None = None
+    idempotency_retention_seconds: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

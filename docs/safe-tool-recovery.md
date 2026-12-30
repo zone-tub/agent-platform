@@ -37,13 +37,11 @@ The invocation record is an audit and recovery ledger, not proof that a remote a
 
 ## Tool idempotency contract
 
-Extend tool registration with an explicit idempotency capability. A tool is eligible for automatic retry only when its handler accepts a documented idempotency-key parameter and the tool's downstream operation honors that key for a defined retention period.
+Tool registration now supports an explicit opt-in contract: `supports_idempotency=True`, an `idempotency_key_parameter` that the handler accepts as a keyword, and a positive `idempotency_retention_seconds` value. Registration validates the handler signature and required metadata. The executor injects the stable key generated from workflow execution ID, agent ID, and invocation index; callers cannot supply or override this reserved parameter.
 
-The platform should generate a stable key from the workflow execution ID, agent ID, and invocation index. The key must not depend on a provider-generated tool-call ID because providers may produce different IDs when an agent is replayed.
+For a `succeeded` record with matching identity, the persisted output is returned without calling the handler. A `running` or `failed` record is retried only when the tool explicitly opts in and the invocation is still within the declared retention window. The same idempotency key is passed on every retry, and an attempt counter is persisted. Without the opt-in contract, or after the retention window expires, the invocation remains blocked for manual reconciliation. A `prepared` record can be safely started because the handler is only called after the transition to `running` is durable.
 
-Before reusing a stored invocation, compare the tool name and canonical argument fingerprint. A mismatch must raise a recovery conflict and stop the workflow. Do not execute the new call.
-
-For a `succeeded` record with matching identity, return the persisted output without calling the handler. For a `running` record, retry only if the registered tool explicitly supports the same idempotency key; otherwise stop and require manual reconciliation. A `prepared` record can be safely started only if no handler invocation was attempted. The implementation must make the transition to `running` durable before calling the handler.
+The platform cannot verify that a downstream service honors the key or retains deduplication state for the declared period. The tool owner must provide that external guarantee; this is not an exactly-once guarantee from the platform.
 
 ## Model-response replay
 
@@ -85,7 +83,7 @@ Otherwise return a conflict and leave the workflow interrupted for manual reconc
 ## Implementation sequence
 
 1. [Complete] Add the invocation model, migration, repository methods, and persistence tests. Do not change resume eligibility.
-2. [In progress] Add explicit tool idempotency metadata and handler-key delivery, with validation tests.
+2. [Complete] Add explicit tool idempotency metadata, stable handler-key delivery, retention-window enforcement, and validation tests.
 3. [Transcript persistence complete] Persist per-agent model/tool transcripts. Crash-boundary and replay tests remain required.
 4. Link approvals to invocation IDs and test restart behavior for pending, approved, rejected, and completed invocations.
 5. Add resume reconciliation behind the strict eligibility checks. Keep non-idempotent or ambiguous calls blocked.

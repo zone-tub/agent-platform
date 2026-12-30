@@ -79,6 +79,7 @@ class WorkflowToolInvocationRecord(Base):
     tool_name: Mapped[str] = mapped_column(String(255), nullable=False)
     arguments_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     idempotency_key: Mapped[str | None] = mapped_column(String(255), unique=True)
     output_json: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
@@ -534,6 +535,7 @@ class WorkflowRepository:
             "tool_name": record.tool_name,
             "arguments_fingerprint": record.arguments_fingerprint,
             "status": record.status,
+            "attempt_count": record.attempt_count,
             "idempotency_key": record.idempotency_key,
             "output": json.loads(record.output_json) if record.output_json is not None else None,
             "error": record.error,
@@ -593,6 +595,7 @@ class WorkflowRepository:
                 tool_name=tool_name,
                 arguments_fingerprint=arguments_fingerprint,
                 status="prepared",
+                attempt_count=0,
                 idempotency_key=idempotency_key,
                 created_at=created_at or datetime.now(timezone.utc),
             )
@@ -612,7 +615,32 @@ class WorkflowRepository:
                     f"Cannot start tool invocation from status {record.status!r}."
                 )
             record.status = "running"
+            record.attempt_count += 1
             record.started_at = started_at or datetime.now(timezone.utc)
+            session.flush()
+            return self._tool_invocation_data(record)
+
+    def retry_tool_invocation(
+        self, invocation_id: str, started_at: datetime | None = None
+    ) -> dict[str, Any]:
+        """Record another attempt using the same registered idempotency contract."""
+        with self.sessions.begin() as session:
+            record = session.get(WorkflowToolInvocationRecord, invocation_id)
+            if record is None:
+                raise KeyError(f"Unknown tool invocation {invocation_id!r}.")
+            if record.status not in ("running", "failed"):
+                raise ValueError(
+                    f"Cannot retry tool invocation from status {record.status!r}."
+                )
+            if not record.idempotency_key:
+                raise ValueError(
+                    "A tool invocation without an idempotency key cannot be retried."
+                )
+            record.status = "running"
+            record.attempt_count += 1
+            record.started_at = started_at or datetime.now(timezone.utc)
+            record.finished_at = None
+            record.error = None
             session.flush()
             return self._tool_invocation_data(record)
 
