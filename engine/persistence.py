@@ -79,7 +79,7 @@ class WorkflowToolInvocationRecord(Base):
     tool_name: Mapped[str] = mapped_column(String(255), nullable=False)
     arguments_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     idempotency_key: Mapped[str | None] = mapped_column(String(255), unique=True)
     output_json: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)
@@ -615,6 +615,7 @@ class WorkflowRepository:
                     f"Cannot start tool invocation from status {record.status!r}."
                 )
             record.status = "running"
+            record.attempt_count += 1
             record.started_at = started_at or datetime.now(timezone.utc)
             session.flush()
             return self._tool_invocation_data(record)
