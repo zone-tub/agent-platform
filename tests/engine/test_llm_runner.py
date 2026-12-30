@@ -623,8 +623,12 @@ async def test_crash_after_handler_before_result_persistence_blocks_non_idempote
         lambda value: calls.append(value) or {"value": value},
     ))
     permissions = ToolPermissions(frozenset({"perform"}))
+    class NeverCalledProvider:
+        async def complete(self, **kwargs):
+            raise AssertionError("The model must not be called before the missing tool result is reconciled.")
+
     runner = LLMRunner(
-        object(), "test-model", tool_registry=registry,
+        NeverCalledProvider(), "test-model", tool_registry=registry,
         tool_executor=ToolExecutor(registry, permissions), permissions=permissions,
     )
 
