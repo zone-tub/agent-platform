@@ -451,6 +451,11 @@ class WorkflowRepository:
             raise ValueError("ttl_seconds must be positive.")
         timestamp = now or datetime.now(timezone.utc)
         with self.sessions.begin() as session:
+            execution = session.get(WorkflowExecutionRecord, execution_id)
+            if execution is None or execution.status not in (
+                "queued", "running", "waiting_for_approval"
+            ):
+                return False
             result = session.execute(
                 update(WorkflowExecutionLeaseRecord)
                 .where(
@@ -948,7 +953,7 @@ class WorkflowRepository:
             )
 
     def interrupt_incomplete_executions(self) -> int:
-        """Mark runs left active by a previous process as interrupted."""
+        """Interrupt only active executions with no live worker lease."""
         with self.sessions.begin() as session:
             records = session.scalars(
                 select(WorkflowExecutionRecord).where(
@@ -958,22 +963,87 @@ class WorkflowRepository:
                 )
             ).all()
             now = datetime.now(timezone.utc)
+            interrupted = 0
             for record in records:
+                lease = session.get(
+                    WorkflowExecutionLeaseRecord,
+                    record.execution_id,
+                    with_for_update=True,
+                )
+                if lease is not None:
+                    expires_at = (
+                        lease.expires_at.replace(tzinfo=timezone.utc)
+                        if lease.expires_at.tzinfo is None
+                        else lease.expires_at.astimezone(timezone.utc)
+                    )
+                    if expires_at > now:
+                        continue
                 record.status = "interrupted"
                 record.finished_at = now
-                record.error = "Execution interrupted by service restart."
-            return len(records)
+                record.error = "Execution interrupted because its worker lease expired or was missing."
+                interrupted += 1
+            return interrupted
 
     def interrupt_pending_approvals(self) -> int:
         with self.sessions.begin() as session:
             records = session.scalars(
-                select(ToolApprovalRecord).where(ToolApprovalRecord.status == "pending")
+                select(ToolApprovalRecord)
+                .join(
+                    WorkflowExecutionRecord,
+                    WorkflowExecutionRecord.execution_id == ToolApprovalRecord.execution_id,
+                )
+                .where(
+                    ToolApprovalRecord.status == "pending",
+                    WorkflowExecutionRecord.status == "interrupted",
+                )
             ).all()
             now = datetime.now(timezone.utc)
             for record in records:
                 record.status = "interrupted"
                 record.resolved_at = now
             return len(records)
+
+    def resolve_approval(
+        self,
+        approval_id: str,
+        approved: bool,
+        decided_by: str | None = None,
+        resolved_at: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically resolve a pending approval from any API process."""
+        if not isinstance(approved, bool):
+            raise ValueError("approved must be a boolean.")
+        timestamp = resolved_at or datetime.now(timezone.utc)
+        status = "approved" if approved else "rejected"
+        with self.sessions.begin() as session:
+            result = session.execute(
+                update(ToolApprovalRecord)
+                .where(
+                    ToolApprovalRecord.approval_id == approval_id,
+                    ToolApprovalRecord.status == "pending",
+                )
+                .values(
+                    status=status,
+                    resolved_at=timestamp,
+                    decided_by=decided_by,
+                )
+            )
+            if result.rowcount != 1:
+                return None
+            item = session.get(ToolApprovalRecord, approval_id)
+            return {
+                "approval_id": item.approval_id,
+                "execution_id": item.execution_id,
+                "agent_id": item.agent_id,
+                "tool_name": item.tool_name,
+                "arguments": json.loads(item.arguments_json),
+                "status": item.status,
+                "created_at": item.created_at,
+                "resolved_at": item.resolved_at,
+                "decided_by": item.decided_by,
+                "call_index": item.call_index,
+                "arguments_fingerprint": item.arguments_fingerprint,
+            }
 
     def save_event(self, execution_id: str, event: RuntimeEvent) -> None:
         with self.sessions.begin() as session:
