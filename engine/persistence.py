@@ -49,6 +49,16 @@ class WorkflowExecutionRecord(Base):
     error: Mapped[str | None] = mapped_column(Text)
 
 
+class WorkflowAgentCheckpointRecord(Base):
+    __tablename__ = "workflow_agent_checkpoints"
+
+    execution_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    output_json: Mapped[str] = mapped_column(Text, nullable=False)
+    usage_json: Mapped[str | None] = mapped_column(Text)
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class WorkflowEventRecord(Base):
     __tablename__ = "workflow_events"
 
@@ -315,6 +325,54 @@ class WorkflowRepository:
             else:
                 for key, value in values.items():
                     setattr(record, key, value)
+
+    def save_agent_checkpoint(
+        self, execution_id: str, result: AgentResult, completed_at: datetime | None = None
+    ) -> None:
+        """Persist one successful agent result as a durable workflow checkpoint."""
+        timestamp = completed_at or datetime.now(timezone.utc)
+        values = {
+            "output_json": json.dumps(result.output, default=str),
+            "usage_json": json.dumps(result.usage) if result.usage is not None else None,
+            "completed_at": timestamp,
+        }
+        with self.sessions.begin() as session:
+            record = session.get(
+                WorkflowAgentCheckpointRecord, (execution_id, result.agent_id)
+            )
+            if record is None:
+                session.add(WorkflowAgentCheckpointRecord(
+                    execution_id=execution_id, agent_id=result.agent_id, **values
+                ))
+            else:
+                for key, value in values.items():
+                    setattr(record, key, value)
+
+    def get_agent_checkpoints(self, execution_id: str) -> tuple[dict[str, Any], ...]:
+        """Return successful agent checkpoints in the order they were persisted."""
+        with self.sessions() as session:
+            records = session.scalars(
+                select(WorkflowAgentCheckpointRecord)
+                .where(WorkflowAgentCheckpointRecord.execution_id == execution_id)
+                .order_by(
+                    WorkflowAgentCheckpointRecord.completed_at,
+                    WorkflowAgentCheckpointRecord.agent_id,
+                )
+            ).all()
+            return tuple(
+                {
+                    "execution_id": item.execution_id,
+                    "agent_id": item.agent_id,
+                    "output": json.loads(item.output_json),
+                    "usage": json.loads(item.usage_json) if item.usage_json is not None else None,
+                    "completed_at": (
+                        item.completed_at.replace(tzinfo=timezone.utc)
+                        if item.completed_at.tzinfo is None
+                        else item.completed_at.astimezone(timezone.utc)
+                    ),
+                }
+                for item in records
+            )
 
     def save_approval(self, approval: Any) -> None:
         with self.sessions.begin() as session:
