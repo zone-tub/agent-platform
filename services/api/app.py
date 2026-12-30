@@ -1,7 +1,9 @@
 import json
+import hmac
+import os
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -29,6 +31,10 @@ class AgentRequest(BaseModel):
     depends_on: list[str] = Field(default_factory=list)
 
 
+class ApprovalDecisionRequest(BaseModel):
+    approved: bool
+
+
 class WorkflowRunRequest(BaseModel):
     name: str
     task: str
@@ -38,13 +44,25 @@ class WorkflowRunRequest(BaseModel):
     timeout_seconds: float | None = Field(default=None, gt=0)
 
 
-def create_app(workflow_service: WorkflowExecutionService | None = None) -> FastAPI:
+def create_app(
+    workflow_service: WorkflowExecutionService | None = None,
+    *,
+    approval_token: str | None = None,
+) -> FastAPI:
     application = FastAPI(
         title="Agent Platform API",
         version="0.2.0",
         description="Build and orchestrate collaborative AI agents.",
     )
     application.state.workflow_service = workflow_service
+    application.state.approval_token = approval_token or os.environ.get("AGENT_PLATFORM_APPROVAL_TOKEN")
+
+    def require_approval_token(provided: str | None) -> None:
+        expected = application.state.approval_token
+        if not expected:
+            raise HTTPException(status_code=503, detail="Human approval API is not configured.")
+        if provided is None or not hmac.compare_digest(provided, expected):
+            raise HTTPException(status_code=401, detail="A valid X-Approval-Token header is required.")
 
     @application.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
@@ -172,6 +190,53 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
                 yield f"data: {json.dumps(payload, default=str)}\n\n"
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+
+    @application.get("/workflows/runs/{execution_id}/approvals", tags=["approvals"])
+    async def list_workflow_approvals(
+        execution_id: str,
+        x_approval_token: str | None = Header(default=None),
+    ) -> list[dict[str, Any]]:
+        require_approval_token(x_approval_token)
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        approvals = service.approvals(execution_id)
+        if approvals is None:
+            raise HTTPException(status_code=404, detail="Workflow execution not found.")
+        return [
+            {
+                "approval_id": item.approval_id,
+                "execution_id": item.execution_id,
+                "agent_id": item.agent_id,
+                "tool_name": item.tool_name,
+                "arguments": item.arguments,
+                "status": item.status,
+                "created_at": item.created_at.isoformat(),
+                "resolved_at": item.resolved_at.isoformat() if item.resolved_at else None,
+            }
+            for item in approvals
+        ]
+
+    @application.post("/workflows/approvals/{approval_id}/decision", tags=["approvals"])
+    async def decide_workflow_approval(
+        approval_id: str,
+        request: ApprovalDecisionRequest,
+        x_approval_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        require_approval_token(x_approval_token)
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        approval = await service.decide_approval(approval_id, request.approved)
+        if approval is None:
+            raise HTTPException(status_code=404, detail="Pending approval not found or already decided.")
+        return {
+            "approval_id": approval.approval_id,
+            "execution_id": approval.execution_id,
+            "status": approval.status,
+            "resolved_at": approval.resolved_at.isoformat() if approval.resolved_at else None,
+        }
 
     @application.delete("/workflows/runs/{execution_id}", tags=["workflows"])
     async def cancel_workflow(execution_id: str) -> dict[str, bool]:
