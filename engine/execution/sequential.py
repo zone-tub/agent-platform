@@ -38,6 +38,7 @@ class SequentialExecutor:
         for attempt in range(agent.max_retries + 1):
             attempt_started = perf_counter()
             try:
+                context.state["_agent_attempt"] = attempt
                 operation = self.runner.run(agent, context)
                 result = await asyncio.wait_for(operation, timeout=agent.timeout_seconds) if agent.timeout_seconds is not None else await operation
                 if result.agent_id != agent.id:
