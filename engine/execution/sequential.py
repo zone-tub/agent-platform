@@ -80,7 +80,10 @@ class SequentialExecutor:
                 raise AgentExecutionError(agent.id, str(exc)) from exc
         raise RuntimeError("Unreachable agent retry state.")
 
-    async def run(self, task: str, agents: Sequence[Agent]) -> list[AgentResult]:
+    async def run(
+        self, task: str, agents: Sequence[Agent],
+        completed_results: Sequence[AgentResult] = (),
+    ) -> list[AgentResult]:
         if not task.strip():
             raise WorkflowValidationError("Task must not be empty.")
         if not agents:
@@ -92,19 +95,27 @@ class SequentialExecutor:
         workflow_id = str(uuid4())
         context = AgentContext(task=task)
         results: list[AgentResult] = []
+        restored = {item.agent_id: item for item in completed_results}
+        unknown = set(restored) - set(ids)
+        if unknown:
+            raise WorkflowValidationError(
+                f"Checkpoint results reference unknown agents: {sorted(unknown)}."
+            )
         await self._emit("workflow.started", workflow_id, task=task, agent_count=len(agents))
         try:
             for agent in agents:
-                if not self._condition_matches(agent, context):
-                    await self._emit(
-                        "agent.skipped",
-                        workflow_id,
-                        agent.id,
-                        reason="condition_not_met",
-                        condition_source=agent.condition.source_agent_id,
-                    )
-                    continue
-                result = await self._run_agent(agent, context, workflow_id)
+                result = restored.get(agent.id)
+                if result is None:
+                    if not self._condition_matches(agent, context):
+                        await self._emit(
+                            "agent.skipped",
+                            workflow_id,
+                            agent.id,
+                            reason="condition_not_met",
+                            condition_source=agent.condition.source_agent_id,
+                        )
+                        continue
+                    result = await self._run_agent(agent, context, workflow_id)
                 results.append(result)
                 context.state[agent.id] = result.output
                 outputs = context.state.setdefault("agent_outputs", {})
