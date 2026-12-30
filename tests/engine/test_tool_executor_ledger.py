@@ -497,3 +497,63 @@ async def test_legacy_uncertain_invocation_without_contract_fingerprint_is_block
         )
     assert called is False
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_stale_worker_cannot_start_a_prepared_tool_invocation(tmp_path):
+    from datetime import datetime, timezone
+
+    from engine.workflows.service import ExecutionSnapshot
+    from engine.tools.executor import tool_contract_fingerprint
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'stale-worker-tool.db'}")
+    execution_id = "stale-worker-run"
+    repository.save_execution(
+        ExecutionSnapshot(
+            execution_id=execution_id,
+            workflow_name="Stale worker",
+            status="running",
+            task="Run the tool.",
+            started_at=datetime.now(timezone.utc),
+            finished_at=None,
+        ),
+        {"name": "Stale worker", "agents": []},
+        owner_id="owner",
+    )
+    assert repository.acquire_execution_lease(execution_id, "worker-a", 30) is True
+
+    called = []
+
+    def handler(value):
+        called.append(value)
+        return value
+
+    tool = Tool("perform", "Perform an operation.", handler)
+    prepared = repository.prepare_tool_invocation(
+        execution_id,
+        "worker",
+        0,
+        "perform",
+        arguments_fingerprint({"value": 1}),
+        tool_contract_fingerprint=tool_contract_fingerprint(tool),
+    )
+    repository.release_execution_lease(execution_id, "worker-a")
+    assert repository.acquire_execution_lease(execution_id, "worker-b", 30) is True
+
+    registry = ToolRegistry()
+    registry.register(tool)
+    executor = ToolExecutor(registry, ToolPermissions(frozenset({"perform"})))
+    with pytest.raises(ValueError, match="worker lease is not valid"):
+        await executor.execute(
+            agent_id="worker",
+            call=ToolCall("perform", {"value": 1}),
+            invocation_repository=repository,
+            execution_id=execution_id,
+            call_index=0,
+            lease_worker_id="worker-a",
+        )
+
+    assert called == []
+    assert repository.get_tool_invocation(prepared["invocation_id"])["status"] == "prepared"
+    repository.release_execution_lease(execution_id, "worker-b")
+    repository.engine.dispose()
