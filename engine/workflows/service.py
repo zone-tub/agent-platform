@@ -325,9 +325,13 @@ class WorkflowExecutionService:
             if renewed:
                 continue
             persisted = self.repository.get_execution(record.snapshot.execution_id)
-            if persisted is not None and persisted["status"] in {
-                "completed", "failed", "cancelled", "timed_out"
-            }:
+            lease = self.repository.get_execution_lease(record.snapshot.execution_id)
+            if (
+                persisted is not None
+                and persisted["status"] in {"completed", "failed", "cancelled", "timed_out"}
+                and lease is not None
+                and lease["worker_id"] == record.lease_worker_id
+            ):
                 return
             record.lease_lost = True
             if record.task_handle is not None and not record.task_handle.done():
