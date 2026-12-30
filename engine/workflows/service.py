@@ -135,7 +135,11 @@ class WorkflowExecutionService:
         )
         definition_data = self._definition_data(definition)
         version = self.repository.save_definition(definition.name, definition_data, now)
-        snapshot = ExecutionSnapshot(**{**snapshot.__dict__, "workflow_version": version})
+        snapshot = ExecutionSnapshot(
+            execution_id=snapshot.execution_id, workflow_name=snapshot.workflow_name,
+            status=snapshot.status, task=snapshot.task, started_at=snapshot.started_at,
+            finished_at=snapshot.finished_at, workflow_version=version,
+        )
         record = _Execution(snapshot=snapshot, definition_data=definition_data, owner_id=owner_id)
         self._executions[execution_id] = record
         self.repository.save_execution(snapshot, definition_data, owner_id)
