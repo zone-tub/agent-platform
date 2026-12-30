@@ -11,8 +11,8 @@ from engine.workflows import WorkflowDefinition, WorkflowExecutionService, Workf
 
 
 class AgentConditionRequest(BaseModel):
-    source_agent_id: str
-    field_path: str
+    source_agent_id: str = Field(min_length=1)
+    field_path: str = Field(min_length=1)
     equals: Any
 
 
