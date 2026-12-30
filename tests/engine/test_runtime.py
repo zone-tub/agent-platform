@@ -3,6 +3,9 @@ import json
 import httpx
 import pytest
 
+TEST_API_KEY = "runtime-test-api-key-longer-than-32-characters"
+TEST_API_KEYS = {TEST_API_KEY: {"subject": "runtime-user", "roles": ["user"]}}
+
 from engine.agents import Agent, AgentContext
 from engine.providers import OpenAICompatibleProvider
 from engine.runtime import create_default_workflow_service
@@ -93,7 +96,7 @@ async def test_api_event_stream_uses_sse_frame_delimiters():
         "Write a short note",
     )
     async with AsyncClient(
-        transport=ASGITransport(app=create_app(service)), base_url="http://test"
+        transport=ASGITransport(app=create_app(service, api_keys=TEST_API_KEYS)), base_url="http://test", headers={"Authorization": f"Bearer {TEST_API_KEY}"}
     ) as client:
         response = await client.get(f"/workflows/runs/{execution_id}/events")
 
