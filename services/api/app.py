@@ -47,7 +47,8 @@ class WorkflowRunRequest(BaseModel):
 def create_app(
     workflow_service: WorkflowExecutionService | None = None,
     *,
-    approval_token: str | None = None,
+    api_keys: dict[str, dict[str, Any]] | None = None,
+    tool_approval_roles: dict[str, list[str]] | None = None,
 ) -> FastAPI:
     application = FastAPI(
         title="Agent Platform API",
@@ -55,14 +56,65 @@ def create_app(
         description="Build and orchestrate collaborative AI agents.",
     )
     application.state.workflow_service = workflow_service
-    application.state.approval_token = approval_token or os.environ.get("AGENT_PLATFORM_APPROVAL_TOKEN")
+    configured_keys = api_keys
+    if configured_keys is None:
+        raw_keys = os.environ.get("AGENT_PLATFORM_API_KEYS", "{}")
+        try:
+            configured_keys = json.loads(raw_keys)
+        except json.JSONDecodeError as exc:
+            raise ValueError("AGENT_PLATFORM_API_KEYS must be valid JSON.") from exc
+    if not isinstance(configured_keys, dict):
+        raise ValueError("AGENT_PLATFORM_API_KEYS must be a JSON object.")
+    for token, principal in configured_keys.items():
+        if not isinstance(token, str) or len(token) < 32:
+            raise ValueError("Every API key must be a string of at least 32 characters.")
+        if (
+            not isinstance(principal, dict)
+            or not isinstance(principal.get("subject"), str)
+            or not principal["subject"].strip()
+            or not isinstance(principal.get("roles"), list)
+            or not all(isinstance(role, str) and role for role in principal["roles"])
+        ):
+            raise ValueError("Each API key must map to a subject and a list of roles.")
+    application.state.api_keys = configured_keys
 
-    def require_approval_token(provided: str | None) -> None:
-        expected = application.state.approval_token
-        if not expected:
-            raise HTTPException(status_code=503, detail="Human approval API is not configured.")
-        if provided is None or not hmac.compare_digest(provided, expected):
-            raise HTTPException(status_code=401, detail="A valid X-Approval-Token header is required.")
+    configured_tool_roles = tool_approval_roles
+    if configured_tool_roles is None:
+        raw_roles = os.environ.get("AGENT_PLATFORM_TOOL_APPROVAL_ROLES", "{}")
+        try:
+            configured_tool_roles = json.loads(raw_roles)
+        except json.JSONDecodeError as exc:
+            raise ValueError("AGENT_PLATFORM_TOOL_APPROVAL_ROLES must be valid JSON.") from exc
+    if not isinstance(configured_tool_roles, dict) or not all(
+        isinstance(tool, str) and isinstance(roles, list)
+        and all(isinstance(role, str) and role for role in roles)
+        for tool, roles in configured_tool_roles.items()
+    ):
+        raise ValueError("Tool approval roles must map tool names to lists of role names.")
+    application.state.tool_approval_roles = configured_tool_roles
+
+    def authenticate_approver(provided: str | None) -> dict[str, Any]:
+        if not application.state.api_keys:
+            raise HTTPException(status_code=503, detail="Approval authentication is not configured.")
+        if not provided or not provided.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail="A Bearer API key is required.")
+        candidate = provided[7:]
+        principal = None
+        for expected, identity in application.state.api_keys.items():
+            if hmac.compare_digest(candidate, expected):
+                principal = identity
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Invalid API key.")
+        roles = set(principal["roles"])
+        if not ({"approver", "admin"} & roles):
+            raise HTTPException(status_code=403, detail="An approver role is required.")
+        return principal
+
+    def require_tool_approval_role(principal: dict[str, Any], tool_name: str) -> None:
+        required = set(application.state.tool_approval_roles.get(tool_name, ["approver"]))
+        roles = set(principal["roles"])
+        if "admin" not in roles and not (required & roles):
+            raise HTTPException(status_code=403, detail="You are not authorized to approve this tool.")
 
     @application.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
@@ -195,9 +247,9 @@ def create_app(
     @application.get("/workflows/runs/{execution_id}/approvals", tags=["approvals"])
     async def list_workflow_approvals(
         execution_id: str,
-        x_approval_token: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
     ) -> list[dict[str, Any]]:
-        require_approval_token(x_approval_token)
+        authenticate_approver(authorization)
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
@@ -222,12 +274,20 @@ def create_app(
     async def decide_workflow_approval(
         approval_id: str,
         request: ApprovalDecisionRequest,
-        x_approval_token: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        require_approval_token(x_approval_token)
+        principal = authenticate_approver(authorization)
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        target = None
+        for execution in service.list_executions(200):
+            if any(item.approval_id == approval_id for item in (service.approvals(execution["execution_id"]) or ())):
+                target = next(item for item in service.approvals(execution["execution_id"]) or () if item.approval_id == approval_id)
+                break
+        if target is None:
+            raise HTTPException(status_code=404, detail="Pending approval not found or already decided.")
+        require_tool_approval_role(principal, target.tool_name)
         approval = await service.decide_approval(approval_id, request.approved)
         if approval is None:
             raise HTTPException(status_code=404, detail="Pending approval not found or already decided.")
