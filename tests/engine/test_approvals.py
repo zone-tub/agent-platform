@@ -595,3 +595,51 @@ async def test_runtime_api_key_creation_validates_lifecycle_dates():
             json={"subject": "temporary", "roles": [], "expires_at": "2027-01-01T00:00:00"},
         )
     assert response.status_code == 422
+
+
+
+@pytest.mark.asyncio
+async def test_runtime_api_keys_survive_app_recreation_and_keep_revocation(tmp_path):
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    from engine.persistence import WorkflowRepository
+
+    database = WorkflowRepository(f"sqlite:///{tmp_path / 'api-keys.db'}")
+    service = WorkflowExecutionService(
+        type("Runner", (), {"run": lambda self, agent, context: None})(),
+        repository=database,
+    )
+    admin_key = "persistent-admin-key-with-more-than-32-characters"
+    bootstrap = {admin_key: {"subject": "admin", "roles": ["admin"]}}
+    first_app = create_app(service, api_keys=bootstrap)
+
+    async with AsyncClient(transport=ASGITransport(app=first_app), base_url="http://test") as client:
+        created = await client.post(
+            "/admin/api-keys",
+            headers={"Authorization": f"Bearer {admin_key}"},
+            json={"subject": "persistent-worker", "roles": ["runner"]},
+        )
+        assert created.status_code == 201
+        new_key = created.json()["api_key"]
+        key_id = created.json()["key_id"]
+
+    second_app = create_app(service, api_keys=bootstrap)
+    async with AsyncClient(transport=ASGITransport(app=second_app), base_url="http://test") as client:
+        accepted = await client.get(
+            "/workflows/runs", headers={"Authorization": f"Bearer {new_key}"}
+        )
+        assert accepted.status_code == 200
+        revoked = await client.delete(
+            f"/admin/api-keys/{key_id}",
+            headers={"Authorization": f"Bearer {admin_key}"},
+        )
+        assert revoked.status_code == 200
+
+    third_app = create_app(service, api_keys=bootstrap)
+    async with AsyncClient(transport=ASGITransport(app=third_app), base_url="http://test") as client:
+        rejected = await client.get(
+            "/workflows/runs", headers={"Authorization": f"Bearer {new_key}"}
+        )
+    assert rejected.status_code == 401
+    database.engine.dispose()
