@@ -135,3 +135,57 @@ async def test_conditional_agent_runs_only_when_prior_output_matches(approved, e
         assert len(skipped) == 1
         assert skipped[0].agent_id == "writer"
         assert skipped[0].data["reason"] == "condition_not_met"
+
+
+
+@pytest.mark.asyncio
+async def test_agent_events_include_execution_durations():
+    events = []
+
+    async def collect(event):
+        events.append(event)
+
+    class SlowRunner:
+        async def run(self, agent, context):
+            await pytest.importorskip("asyncio").sleep(0.01)
+            return AgentResult(agent.id, "done")
+
+    await SequentialExecutor(SlowRunner(), on_event=collect).run(
+        "Measure execution",
+        [Agent("measured", "Measured", "Work")],
+    )
+
+    completed = next(event for event in events if event.name == "agent.completed")
+    assert completed.data["attempts"] == 1
+    assert completed.data["duration_seconds"] >= 0.01
+    assert completed.data["attempt_duration_seconds"] >= 0.01
+
+
+@pytest.mark.asyncio
+async def test_retry_events_include_attempt_and_total_durations():
+    events = []
+
+    async def collect(event):
+        events.append(event)
+
+    class RetryRunner:
+        def __init__(self):
+            self.calls = 0
+
+        async def run(self, agent, context):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("temporary failure")
+            return AgentResult(agent.id, "recovered")
+
+    agent = Agent("retry", "Retry", "Work", max_retries=1)
+    results = await SequentialExecutor(RetryRunner(), on_event=collect).run("Retry task", [agent])
+
+    retry_event = next(event for event in events if event.name == "agent.retrying")
+    completed = next(event for event in events if event.name == "agent.completed")
+    assert results[0].output == "recovered"
+    assert retry_event.data["attempt"] == 1
+    assert retry_event.data["attempt_duration_seconds"] >= 0
+    assert retry_event.data["duration_seconds"] >= retry_event.data["attempt_duration_seconds"]
+    assert completed.data["attempts"] == 2
+    assert completed.data["duration_seconds"] >= retry_event.data["duration_seconds"]
