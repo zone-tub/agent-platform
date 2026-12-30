@@ -67,7 +67,7 @@ class WorkflowExecutionService:
         self.runner = runner
         self.repository = repository or WorkflowRepository()
         self.max_concurrent_agents = max_concurrent_agents
-        self.approval_manager = approval_manager or ApprovalManager()
+        self.approval_manager = approval_manager or ApprovalManager(self.repository)
         self._global_semaphore = asyncio.Semaphore(max_concurrent_agents)
         self._executions: dict[str, _Execution] = {}
 
