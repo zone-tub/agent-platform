@@ -77,9 +77,11 @@ class ApiKeyRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-    def save_api_key(self, record: dict[str, Any]) -> None:
+    def save_api_key(self, record: dict[str, Any], *, only_if_missing: bool = False) -> None:
         with self.sessions.begin() as session:
             item = session.get(ApiKeyRecord, record["key_id"])
+            if item is not None and only_if_missing:
+                return
             values = {
                 "token_digest": record["token_digest"],
                 "subject": record["principal"]["subject"],
