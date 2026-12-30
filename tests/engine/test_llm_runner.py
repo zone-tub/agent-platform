@@ -14,7 +14,7 @@ async def test_provider_sends_chat_completion_request():
         seen["payload"] = await request.aread()
         return httpx.Response(
             200,
-            json={"choices": [{"message": {"content": "Research complete."}}]},
+            json={"choices": [{"message": {"content": "Research complete."}}], "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}},
         )
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -31,6 +31,48 @@ async def test_provider_sends_chat_completion_request():
 
     assert result == "Research complete."
     assert seen["url"] == "http://localhost:11434/v1/chat/completions"
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_provider_parses_token_usage():
+    async def handler(request):
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "Done."}}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20},
+        })
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = OpenAICompatibleProvider(client=client)
+    response = await provider.complete(
+        model="test-model",
+        system_prompt="Do the task.",
+        messages=[{"role": "user", "content": "Hello"}],
+    )
+
+    assert response.usage.prompt_tokens == 12
+    assert response.usage.completion_tokens == 8
+    assert response.usage.total_tokens == 20
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_provider_ignores_invalid_or_missing_usage():
+    async def handler(request):
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "Done."}}],
+            "usage": {"prompt_tokens": True, "completion_tokens": -1},
+        })
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = OpenAICompatibleProvider(client=client)
+    response = await provider.complete(
+        model="test-model",
+        system_prompt="Do the task.",
+        messages=[{"role": "user", "content": "Hello"}],
+    )
+
+    assert response.usage is None
     await client.aclose()
 
 
@@ -83,6 +125,31 @@ async def test_llm_runner_uses_agent_model_override():
 
 
 @pytest.mark.asyncio
+async def test_llm_runner_captures_usage_without_tools():
+    from engine.providers.base import ProviderResponse, ProviderUsage
+
+    class UsageProvider:
+        async def complete(self, **kwargs):
+            return ProviderResponse(
+                content="Research complete.",
+                usage=ProviderUsage(prompt_tokens=15, completion_tokens=9, total_tokens=24),
+            )
+
+    runner = LLMRunner(UsageProvider(), "test-model")
+    result = await runner.run(
+        Agent("researcher", "Researcher", "Research carefully."),
+        AgentContext("Research agent frameworks."),
+    )
+
+    assert result.output == "Research complete."
+    assert result.usage == {
+        "prompt_tokens": 15,
+        "completion_tokens": 9,
+        "total_tokens": 24,
+    }
+
+
+@pytest.mark.asyncio
 async def test_provider_parses_tool_calls_and_sends_tool_schema():
     seen = {}
 
@@ -125,10 +192,18 @@ async def test_llm_runner_executes_tool_then_returns_final_answer():
             self.messages.append(messages.copy())
             self.round += 1
             if self.round == 1:
-                return ProviderResponse(tool_calls=(ProviderToolCall(
-                    id="call-1", name="lookup", arguments={"query": "weather"}
-                ),))
-            return ProviderResponse(content="The tool returned sunny.")
+                from engine.providers.base import ProviderUsage
+                return ProviderResponse(
+                    tool_calls=(ProviderToolCall(
+                        id="call-1", name="lookup", arguments={"query": "weather"}
+                    ),),
+                    usage=ProviderUsage(prompt_tokens=10, completion_tokens=2, total_tokens=12),
+                )
+            from engine.providers.base import ProviderUsage
+            return ProviderResponse(
+                content="The tool returned sunny.",
+                usage=ProviderUsage(prompt_tokens=14, completion_tokens=5, total_tokens=19),
+            )
 
     registry = ToolRegistry()
     registry.register(Tool(
@@ -152,6 +227,11 @@ async def test_llm_runner_executes_tool_then_returns_final_answer():
     result = await runner.run(agent, AgentContext("Find the weather."))
 
     assert result.output == "The tool returned sunny."
+    assert result.usage == {
+        "prompt_tokens": 24,
+        "completion_tokens": 7,
+        "total_tokens": 31,
+    }
     assert provider.round == 2
     assert provider.messages[1][-1]["role"] == "tool"
     assert "sunny" in provider.messages[1][-1]["content"]
