@@ -3,7 +3,7 @@ from typing import Any
 
 import httpx
 
-from engine.providers.base import ProviderResponse, ProviderToolCall
+from engine.providers.base import ProviderResponse, ProviderToolCall, ProviderUsage
 
 
 class ProviderError(Exception):
@@ -78,6 +78,7 @@ class OpenAICompatibleProvider:
             raise ProviderError("Model provider returned an unexpected response.") from exc
 
         calls = []
+        usage = self._parse_usage(data.get("usage"))
         try:
             for raw_call in raw_calls:
                 function = raw_call["function"]
@@ -99,6 +100,31 @@ class OpenAICompatibleProvider:
         return ProviderResponse(
             content=content.strip() if isinstance(content, str) and content.strip() else None,
             tool_calls=tuple(calls),
+            usage=usage,
+        )
+
+    @staticmethod
+    def _parse_usage(raw: Any) -> ProviderUsage | None:
+        if not isinstance(raw, dict):
+            return None
+
+        def token_count(key: str) -> int | None:
+            value = raw.get(key)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                return None
+            return value
+
+        prompt = token_count("prompt_tokens")
+        completion = token_count("completion_tokens")
+        total = token_count("total_tokens")
+        if total is None and prompt is not None and completion is not None:
+            total = prompt + completion
+        if prompt is None and completion is None and total is None:
+            return None
+        return ProviderUsage(
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            total_tokens=total,
         )
 
     async def generate(
