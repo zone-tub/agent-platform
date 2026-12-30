@@ -129,6 +129,13 @@ async def test_api_starts_and_reports_workflow_execution():
         assert status_response.json()["status"] == "completed"
         assert len(status_response.json()["results"]) == 2
 
+        history_response = await client.get("/workflows/runs")
+        assert history_response.status_code == 200
+        assert any(
+            item["execution_id"] == execution_id
+            for item in history_response.json()
+        )
+
 
 @pytest.mark.asyncio
 async def test_api_returns_503_without_configured_runtime():
@@ -148,3 +155,42 @@ async def test_api_returns_503_without_configured_runtime():
             },
         )
     assert response.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_execution_history_survives_service_recreation(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    database_url = f"sqlite:///{tmp_path / 'history.db'}"
+    first_service = WorkflowExecutionService(
+        RecordingRunner(), repository=WorkflowRepository(database_url)
+    )
+    definition = WorkflowDefinition(
+        name="Persistent pipeline",
+        agents=(Agent("researcher", "Researcher", "Research"),),
+    )
+    execution_id = await first_service.start(definition, "Persist this run")
+    for _ in range(30):
+        snapshot = first_service.get(execution_id)
+        if snapshot.status == "completed":
+            break
+        await asyncio.sleep(0)
+
+    second_service = WorkflowExecutionService(
+        RecordingRunner(), repository=WorkflowRepository(database_url)
+    )
+    restored = second_service.get(execution_id)
+    assert restored is not None
+    assert restored.status == "completed"
+    assert restored.workflow_name == "Persistent pipeline"
+    assert restored.results[0].agent_id == "researcher"
+    assert len(second_service.events(execution_id)) == 4
+
+
+def test_repository_lists_execution_history(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'listing.db'}")
+    service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+    snapshot = service.list_executions()
+    assert snapshot == []
