@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import DateTime, Integer, String, Text, create_engine, select
+from sqlalchemy import CheckConstraint, DateTime, Integer, String, Text, UniqueConstraint, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 from engine.agents.base import AgentResult
@@ -57,6 +57,34 @@ class WorkflowAgentCheckpointRecord(Base):
     output_json: Mapped[str] = mapped_column(Text, nullable=False)
     usage_json: Mapped[str | None] = mapped_column(Text)
     completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WorkflowToolInvocationRecord(Base):
+    __tablename__ = "workflow_tool_invocations"
+    __table_args__ = (
+        UniqueConstraint(
+            "execution_id", "agent_id", "call_index",
+            name="uq_workflow_tool_invocation_position",
+        ),
+        CheckConstraint(
+            "status IN ('prepared', 'running', 'succeeded', 'failed')",
+            name="ck_workflow_tool_invocation_status",
+        ),
+    )
+
+    invocation_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    execution_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    agent_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    call_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    arguments_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(255), unique=True)
+    output_json: Mapped[str | None] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class WorkflowEventRecord(Base):
@@ -373,6 +401,169 @@ class WorkflowRepository:
                 }
                 for item in records
             )
+
+    @staticmethod
+    def _tool_invocation_data(record: WorkflowToolInvocationRecord) -> dict[str, Any]:
+        def as_utc(value: datetime | None) -> datetime | None:
+            if value is None:
+                return None
+            return (
+                value.replace(tzinfo=timezone.utc)
+                if value.tzinfo is None
+                else value.astimezone(timezone.utc)
+            )
+
+        return {
+            "invocation_id": record.invocation_id,
+            "execution_id": record.execution_id,
+            "agent_id": record.agent_id,
+            "call_index": record.call_index,
+            "tool_name": record.tool_name,
+            "arguments_fingerprint": record.arguments_fingerprint,
+            "status": record.status,
+            "idempotency_key": record.idempotency_key,
+            "output": json.loads(record.output_json) if record.output_json is not None else None,
+            "error": record.error,
+            "created_at": as_utc(record.created_at),
+            "started_at": as_utc(record.started_at),
+            "finished_at": as_utc(record.finished_at),
+        }
+
+    def prepare_tool_invocation(
+        self,
+        execution_id: str,
+        agent_id: str,
+        call_index: int,
+        tool_name: str,
+        arguments_fingerprint: str,
+        *,
+        idempotency_key: str | None = None,
+        created_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Create or retrieve a prepared invocation without permitting identity drift."""
+        if isinstance(call_index, bool) or not isinstance(call_index, int) or call_index < 0:
+            raise ValueError("call_index must be a non-negative integer.")
+        if not tool_name.strip():
+            raise ValueError("tool_name must not be empty.")
+        if (
+            len(arguments_fingerprint) != 64
+            or any(char not in "0123456789abcdef" for char in arguments_fingerprint)
+        ):
+            raise ValueError("arguments_fingerprint must be a lowercase SHA-256 hex digest.")
+
+        with self.sessions.begin() as session:
+            record = session.scalar(
+                select(WorkflowToolInvocationRecord).where(
+                    WorkflowToolInvocationRecord.execution_id == execution_id,
+                    WorkflowToolInvocationRecord.agent_id == agent_id,
+                    WorkflowToolInvocationRecord.call_index == call_index,
+                )
+            )
+            if record is not None:
+                identity = (
+                    record.tool_name,
+                    record.arguments_fingerprint,
+                    record.idempotency_key,
+                )
+                requested = (tool_name, arguments_fingerprint, idempotency_key)
+                if identity != requested:
+                    raise ValueError(
+                        "Tool invocation position already exists with a different identity."
+                    )
+                return self._tool_invocation_data(record)
+
+            record = WorkflowToolInvocationRecord(
+                invocation_id=str(uuid.uuid4()),
+                execution_id=execution_id,
+                agent_id=agent_id,
+                call_index=call_index,
+                tool_name=tool_name,
+                arguments_fingerprint=arguments_fingerprint,
+                status="prepared",
+                idempotency_key=idempotency_key,
+                created_at=created_at or datetime.now(timezone.utc),
+            )
+            session.add(record)
+            session.flush()
+            return self._tool_invocation_data(record)
+
+    def mark_tool_invocation_running(
+        self, invocation_id: str, started_at: datetime | None = None
+    ) -> dict[str, Any]:
+        with self.sessions.begin() as session:
+            record = session.get(WorkflowToolInvocationRecord, invocation_id)
+            if record is None:
+                raise KeyError(f"Unknown tool invocation {invocation_id!r}.")
+            if record.status != "prepared":
+                raise ValueError(
+                    f"Cannot start tool invocation from status {record.status!r}."
+                )
+            record.status = "running"
+            record.started_at = started_at or datetime.now(timezone.utc)
+            session.flush()
+            return self._tool_invocation_data(record)
+
+    def complete_tool_invocation(
+        self,
+        invocation_id: str,
+        output: Any,
+        finished_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        with self.sessions.begin() as session:
+            record = session.get(WorkflowToolInvocationRecord, invocation_id)
+            if record is None:
+                raise KeyError(f"Unknown tool invocation {invocation_id!r}.")
+            if record.status != "running":
+                raise ValueError(
+                    f"Cannot complete tool invocation from status {record.status!r}."
+                )
+            record.status = "succeeded"
+            record.output_json = json.dumps(output, default=str)
+            record.finished_at = finished_at or datetime.now(timezone.utc)
+            session.flush()
+            return self._tool_invocation_data(record)
+
+    def fail_tool_invocation(
+        self,
+        invocation_id: str,
+        error: str,
+        finished_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        with self.sessions.begin() as session:
+            record = session.get(WorkflowToolInvocationRecord, invocation_id)
+            if record is None:
+                raise KeyError(f"Unknown tool invocation {invocation_id!r}.")
+            if record.status != "running":
+                raise ValueError(
+                    f"Cannot fail tool invocation from status {record.status!r}."
+                )
+            record.status = "failed"
+            record.error = error
+            record.finished_at = finished_at or datetime.now(timezone.utc)
+            session.flush()
+            return self._tool_invocation_data(record)
+
+    def get_tool_invocation(self, invocation_id: str) -> dict[str, Any] | None:
+        with self.sessions() as session:
+            record = session.get(WorkflowToolInvocationRecord, invocation_id)
+            return self._tool_invocation_data(record) if record is not None else None
+
+    def list_tool_invocations(
+        self, execution_id: str, agent_id: str | None = None
+    ) -> tuple[dict[str, Any], ...]:
+        with self.sessions() as session:
+            query = select(WorkflowToolInvocationRecord).where(
+                WorkflowToolInvocationRecord.execution_id == execution_id
+            )
+            if agent_id is not None:
+                query = query.where(WorkflowToolInvocationRecord.agent_id == agent_id)
+            records = session.scalars(
+                query.order_by(
+                    WorkflowToolInvocationRecord.agent_id,
+                    WorkflowToolInvocationRecord.call_index,
+                )
+            ).all()
+            return tuple(self._tool_invocation_data(record) for record in records)
 
     def save_approval(self, approval: Any) -> None:
         with self.sessions.begin() as session:
