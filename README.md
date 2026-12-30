@@ -105,7 +105,25 @@ Install the PostgreSQL driver with the project dependencies:
 python -m pip install -e ".[dev]"
 ```
 
-The repository creates its tables on startup. Persistent storage allows completed execution history to be retrieved after recreating the service or restarting the API. It does not automatically resume in-flight workflows after a process restart; queued or running records remain available for inspection.
+Database schema changes are managed with Alembic. Apply migrations before starting the API or using a new database:
+
+```powershell
+python -m alembic upgrade head
+```
+
+To inspect the current schema revision:
+
+```powershell
+python -m alembic current
+```
+
+After changing SQLAlchemy models, generate and review a migration with:
+
+```powershell
+python -m alembic revision --autogenerate -m "describe schema change"
+```
+
+The repository retains SQLAlchemy `create_all` as a development bootstrap for backward compatibility; Alembic is the versioned schema-change path and should be run in deployment. For an existing database created before Alembic was introduced, back it up and mark the matching initial schema as applied once verified with `python -m alembic stamp 0001_initial` (do not run the initial upgrade against tables that already exist). Persistent storage allows completed execution history to be retrieved after recreating the service or restarting the API. It does not automatically resume in-flight workflows after a process restart; queued or running records remain available for inspection.
 
 ## License
 
