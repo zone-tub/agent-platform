@@ -800,7 +800,7 @@ async def test_workflow_api_requires_authentication_and_enforces_owner_isolation
             "/workflows/runs", headers=other_headers
         )
 
-    assert no_auth.status_code == 503
+    assert no_auth.status_code == 401
     assert owner_read.status_code == 200
     assert other_read.status_code == 404
     assert other_cancel.status_code == 404
