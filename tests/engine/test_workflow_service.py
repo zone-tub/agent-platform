@@ -2,6 +2,9 @@ import asyncio
 
 import pytest
 
+TEST_API_KEY = "test-api-key-that-is-longer-than-32-characters"
+TEST_API_KEYS = {TEST_API_KEY: {"subject": "test-user", "roles": ["user", "approver"]}}
+
 from engine.agents.base import Agent, AgentCondition, AgentContext, AgentResult
 from engine.execution.errors import WorkflowValidationError
 from engine.workflows import WorkflowDefinition, WorkflowExecutionService
@@ -103,7 +106,7 @@ async def test_api_starts_and_reports_workflow_execution():
     from services.api.app import create_app
 
     service = WorkflowExecutionService(RecordingRunner())
-    app = create_app(service)
+    app = create_app(service, api_keys=TEST_API_KEYS)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.post(
             "/workflows/runs",
@@ -145,6 +148,7 @@ async def test_api_returns_503_without_configured_runtime():
     async with AsyncClient(
         transport=ASGITransport(app=create_app()),
         base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
     ) as client:
         response = await client.post(
             "/workflows/runs",
@@ -256,7 +260,7 @@ async def test_api_rejects_non_positive_agent_timeout():
     from services.api.app import create_app
 
     async with AsyncClient(
-        transport=ASGITransport(app=create_app(WorkflowExecutionService(RecordingRunner()))),
+        transport=ASGITransport(app=create_app(WorkflowExecutionService(RecordingRunner()), api_keys=TEST_API_KEYS)),
         base_url="http://test",
     ) as client:
         response = await client.post(
