@@ -34,6 +34,8 @@ class WorkflowRunRequest(BaseModel):
     task: str
     mode: WorkflowMode = WorkflowMode.SEQUENTIAL
     agents: list[AgentRequest]
+    max_concurrency: int = Field(default=10, ge=1)
+    timeout_seconds: float | None = Field(default=None, gt=0)
 
 
 def create_app(workflow_service: WorkflowExecutionService | None = None) -> FastAPI:
@@ -78,6 +80,8 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
                     for item in request.agents
                 ),
                 mode=request.mode,
+                max_concurrency=request.max_concurrency,
+                timeout_seconds=request.timeout_seconds,
             )
             execution_id = await service.start(definition, request.task)
         except (ValueError, WorkflowValidationError) as exc:
