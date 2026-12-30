@@ -763,7 +763,8 @@ class WorkflowExecutionService:
                 results=active.results,
             )
             self.repository.save_execution(
-                record.snapshot, record.definition_data, record.owner_id
+                record.snapshot, record.definition_data, record.owner_id,
+                lease_worker_id=record.lease_worker_id,
             )
             if record.lease_worker_id is not None:
                 self.repository.release_execution_lease(
