@@ -715,3 +715,64 @@ async def test_api_key_update_rejects_invalid_expiry_and_empty_patch():
 
     assert empty.status_code == 422
     assert invalid.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_api_key_changes_propagate_between_app_instances(tmp_path):
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    class EmptyRunner:
+        async def run(self, agent, context):
+            return AgentResult(agent.id, "done")
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'shared-api-keys.db'}")
+    service = WorkflowExecutionService(EmptyRunner(), repository=repository)
+    admin_token = "shared-admin-token-with-more-than-32-characters"
+    bootstrap = {admin_token: {"subject": "root-admin", "roles": ["admin"]}}
+    writer_app = create_app(service, api_keys=bootstrap)
+    reader_app = create_app(service, api_keys=bootstrap)
+
+    async with (
+        AsyncClient(transport=ASGITransport(app=writer_app), base_url="http://writer") as writer,
+        AsyncClient(transport=ASGITransport(app=reader_app), base_url="http://reader") as reader,
+    ):
+        created = await writer.post(
+            "/admin/api-keys",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={"subject": "cross-worker-user", "roles": ["reader"]},
+        )
+        assert created.status_code == 201
+        target_token = created.json()["api_key"]
+
+        # The second app was created before this key existed and has an empty local cache.
+        denied_before_promotion = await reader.get(
+            "/admin/api-keys", headers={"Authorization": f"Bearer {target_token}"}
+        )
+        assert denied_before_promotion.status_code == 403
+
+        key_id = created.json()["key_id"]
+        updated = await writer.patch(
+            f"/admin/api-keys/{key_id}",
+            headers={"Authorization": f"Bearer {admin_token}"},
+            json={"roles": ["admin"]},
+        )
+        assert updated.status_code == 200
+
+        promoted = await reader.get(
+            "/admin/api-keys", headers={"Authorization": f"Bearer {target_token}"}
+        )
+        assert promoted.status_code == 200
+        assert any(item["key_id"] == key_id for item in promoted.json())
+
+        revoked = await writer.delete(
+            f"/admin/api-keys/{key_id}",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert revoked.status_code == 200
+        rejected = await reader.get(
+            "/admin/api-keys", headers={"Authorization": f"Bearer {target_token}"}
+        )
+        assert rejected.status_code == 401
+
+    repository.engine.dispose()
