@@ -2191,6 +2191,9 @@ async def test_recovery_can_reclaim_interrupted_run_from_same_service(tmp_path):
 
     completed = service.get(execution_id)
     assert completed.status == "completed"
+    record = service._executions[execution_id]
+    if record.task_handle is not None:
+        await asyncio.wait_for(record.task_handle, timeout=1)
     interrupted = ExecutionSnapshot(
         execution_id=execution_id,
         workflow_name=completed.workflow_name,
@@ -2202,7 +2205,6 @@ async def test_recovery_can_reclaim_interrupted_run_from_same_service(tmp_path):
         results=completed.results,
         error="Worker lease was lost after checkpointing.",
     )
-    record = service._executions[execution_id]
     record.snapshot = interrupted
     repository.save_execution(
         interrupted,
