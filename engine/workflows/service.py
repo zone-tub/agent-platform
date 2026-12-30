@@ -49,6 +49,8 @@ class WorkflowExecutionService:
                     "instructions": agent.instructions,
                     "model": agent.model,
                     "tools": list(agent.tools),
+                    "max_retries": agent.max_retries,
+                    "timeout_seconds": agent.timeout_seconds,
                 }
                 for agent in definition.agents
             ],
