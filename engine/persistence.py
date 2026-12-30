@@ -769,10 +769,35 @@ class WorkflowRepository:
             session.flush()
             return self._tool_invocation_data(record)
 
+    def _validate_execution_lease(
+        self, session, execution_id: str, worker_id: str, timestamp: datetime
+    ) -> None:
+        lease = session.get(WorkflowExecutionLeaseRecord, execution_id)
+        expires_at = (
+            lease.expires_at.replace(tzinfo=timezone.utc)
+            if lease is not None and lease.expires_at.tzinfo is None
+            else lease.expires_at.astimezone(timezone.utc)
+            if lease is not None else None
+        )
+        execution = session.get(WorkflowExecutionRecord, execution_id)
+        if (
+            lease is None
+            or lease.worker_id != worker_id
+            or expires_at <= timestamp
+            or execution is None
+            or execution.status not in ("queued", "running", "waiting_for_approval")
+        ):
+            raise ValueError("Execution worker lease is not valid for this tool invocation.")
+
     def mark_tool_invocation_running(
-        self, invocation_id: str, started_at: datetime | None = None
+        self,
+        invocation_id: str,
+        started_at: datetime | None = None,
+        *,
+        lease_worker_id: str | None = None,
     ) -> dict[str, Any]:
         with self.sessions.begin() as session:
+            timestamp = started_at or datetime.now(timezone.utc)
             record = session.get(WorkflowToolInvocationRecord, invocation_id)
             if record is None:
                 raise KeyError(f"Unknown tool invocation {invocation_id!r}.")
@@ -780,17 +805,26 @@ class WorkflowRepository:
                 raise ValueError(
                     f"Cannot start tool invocation from status {record.status!r}."
                 )
+            if lease_worker_id is not None:
+                self._validate_execution_lease(
+                    session, record.execution_id, lease_worker_id, timestamp
+                )
             record.status = "running"
             record.attempt_count += 1
-            record.started_at = started_at or datetime.now(timezone.utc)
+            record.started_at = timestamp
             session.flush()
             return self._tool_invocation_data(record)
 
     def retry_tool_invocation(
-        self, invocation_id: str, started_at: datetime | None = None
+        self,
+        invocation_id: str,
+        started_at: datetime | None = None,
+        *,
+        lease_worker_id: str | None = None,
     ) -> dict[str, Any]:
         """Record another attempt using the same registered idempotency contract."""
         with self.sessions.begin() as session:
+            timestamp = started_at or datetime.now(timezone.utc)
             record = session.get(WorkflowToolInvocationRecord, invocation_id)
             if record is None:
                 raise KeyError(f"Unknown tool invocation {invocation_id!r}.")
@@ -802,9 +836,13 @@ class WorkflowRepository:
                 raise ValueError(
                     "A tool invocation without an idempotency key cannot be retried."
                 )
+            if lease_worker_id is not None:
+                self._validate_execution_lease(
+                    session, record.execution_id, lease_worker_id, timestamp
+                )
             record.status = "running"
             record.attempt_count += 1
-            record.started_at = started_at or datetime.now(timezone.utc)
+            record.started_at = timestamp
             record.finished_at = None
             record.error = None
             session.flush()
