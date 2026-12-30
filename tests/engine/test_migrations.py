@@ -1,0 +1,41 @@
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, inspect
+
+
+def test_initial_migration_creates_workflow_tables(tmp_path):
+    database_path = tmp_path / "migration.db"
+    database_url = f"sqlite:///{database_path}"
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+
+    command.upgrade(config, "head")
+
+    engine = create_engine(database_url)
+    try:
+        inspector = inspect(engine)
+        assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events"}.issubset(
+            set(inspector.get_table_names())
+        )
+        assert {"ix_workflow_executions_workflow_name", "ix_workflow_executions_status"}.issubset(
+            {item["name"] for item in inspector.get_indexes("workflow_executions")}
+        )
+    finally:
+        engine.dispose()
+
+
+def test_initial_migration_can_be_downgraded(tmp_path):
+    database_url = f"sqlite:///{tmp_path / 'downgrade.db'}"
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+
+    command.upgrade(config, "head")
+    command.downgrade(config, "base")
+
+    engine = create_engine(database_url)
+    try:
+        assert not {"workflow_definitions", "workflow_executions", "workflow_events"}.intersection(
+            set(inspect(engine).get_table_names())
+        )
+    finally:
+        engine.dispose()
