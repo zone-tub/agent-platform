@@ -1,6 +1,7 @@
 import hashlib
 import inspect
 import json
+from datetime import datetime, timezone
 from typing import Any
 
 from engine.tools.permissions import ApprovalHandler, ToolPermissions
@@ -117,6 +118,14 @@ class ToolExecutor:
                     raise ToolInvocationRecoveryError(
                         f"Tool invocation {invocation['invocation_id']} has an uncertain outcome; "
                         "the registered tool has no idempotency contract, so it will not be replayed."
+                    )
+                age_seconds = (
+                    datetime.now(timezone.utc) - invocation["created_at"]
+                ).total_seconds()
+                if age_seconds > tool.idempotency_retention_seconds:
+                    raise ToolInvocationRecoveryError(
+                        f"Tool invocation {invocation['invocation_id']} is older than the "
+                        "registered idempotency retention window and cannot be retried safely."
                     )
                 invocation = invocation_repository.retry_tool_invocation(
                     invocation["invocation_id"]
