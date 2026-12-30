@@ -1,8 +1,6 @@
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from engine.execution.errors import WorkflowValidationError
-
 
 @dataclass(frozen=True, slots=True)
 class Agent:
@@ -16,7 +14,7 @@ class Agent:
 
     def __post_init__(self) -> None:
         if isinstance(self.max_retries, bool) or not isinstance(self.max_retries, int) or self.max_retries < 0:
-            raise WorkflowValidationError("Agent max_retries must be a non-negative integer.")
+            raise ValueError("Agent max_retries must be a non-negative integer.")
         if self.timeout_seconds is not None and self.timeout_seconds <= 0:
             raise WorkflowValidationError("Agent timeout_seconds must be greater than zero.")
 
