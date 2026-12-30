@@ -130,7 +130,7 @@ Install the PostgreSQL driver with the project dependencies:
 python -m pip install -e ".[dev]"
 ```
 
-Database schema changes are managed with Alembic. Apply migrations before starting the API or using a new database:
+Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`. Apply migrations before starting the API or using a new database:
 
 ```powershell
 python -m alembic upgrade head
@@ -222,7 +222,7 @@ Workflow definitions support two runtime safety controls:
 
 Sensitive tools move the workflow into `waiting_for_approval` while a human reviews the requested tool and arguments. The runtime emits `tool.approval.requested` and `tool.approval.resolved` events, and returns the workflow to `running` after all outstanding approvals have been decided. Cancelled approval requests remain visible in the in-process approval history. Configure a strong `AGENT_PLATFORM_APPROVAL_TOKEN` before exposing the approval endpoints. The token is sent in the `X-Approval-Token` header; requests are rejected when the token is missing or invalid. A pending request can be inspected with `GET /workflows/runs/{execution_id}/approvals` and decided with `POST /workflows/approvals/{approval_id}/decision` using `{"approved": true}` or `{"approved": false}`. An approved call resumes and executes the tool; a rejected call fails the requesting agent and does not execute the tool.
 
-Approval requests and decisions are currently held in process memory. They are not recoverable after an API process restart, and this API is not a substitute for user identity or role-based authorization. Use a private, trusted network and protect the approval token. Durable approval persistence and authenticated user identities remain future work.
+Approval requests and decisions are stored in the SQLAlchemy database, including tool arguments and timestamps. On service startup, any approval still marked pending is changed to `interrupted`: the runtime cannot safely resume an in-flight tool call after a process restart, and interrupted requests cannot be approved retroactively. Completed approval history remains queryable after service recreation. This startup recovery assumes one active API process per database; multi-worker coordination and authenticated user identities/role-based authorization remain future work. Use a private, trusted network and protect the approval token.
 
 Example workflow request:
 
