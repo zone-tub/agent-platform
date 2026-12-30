@@ -361,3 +361,71 @@ async def test_api_accepts_and_executes_agent_conditions():
         "reviewer",
         "writer",
     ]
+
+
+
+def test_graph_workflow_rejects_dependency_cycles():
+    with pytest.raises(WorkflowValidationError, match="cycle"):
+        WorkflowDefinition(
+            name="Cyclic graph",
+            mode="graph",
+            agents=(
+                Agent("first", "First", "Work", depends_on=("second",)),
+                Agent("second", "Second", "Work", depends_on=("first",)),
+            ),
+        )
+
+
+def test_graph_workflow_rejects_unknown_dependencies():
+    with pytest.raises(WorkflowValidationError, match="unknown agents"):
+        WorkflowDefinition(
+            name="Unknown dependency",
+            mode="graph",
+            agents=(Agent("first", "First", "Work", depends_on=("missing",)),),
+        )
+
+
+@pytest.mark.asyncio
+async def test_api_accepts_graph_workflow_dependencies():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    class GraphRunner:
+        async def run(self, agent, context):
+            if agent.id == "writer":
+                assert set(context.state["agent_outputs"]) == {"research", "analysis"}
+            return AgentResult(agent.id, agent.id)
+
+    service = WorkflowExecutionService(GraphRunner())
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(service)),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/workflows/runs",
+            json={
+                "name": "Graph API",
+                "task": "Build a report",
+                "mode": "graph",
+                "agents": [
+                    {"id": "writer", "name": "Writer", "instructions": "Write", "depends_on": ["research", "analysis"]},
+                    {"id": "research", "name": "Research", "instructions": "Research"},
+                    {"id": "analysis", "name": "Analysis", "instructions": "Analyze"},
+                ],
+            },
+        )
+        assert response.status_code == 202
+        execution_id = response.json()["execution_id"]
+
+        for _ in range(50):
+            status_response = await client.get(f"/workflows/runs/{execution_id}")
+            if status_response.json()["status"] in {"completed", "failed"}:
+                break
+            await asyncio.sleep(0)
+
+    assert status_response.json()["status"] == "completed"
+    assert [item["agent_id"] for item in status_response.json()["results"]] == [
+        "writer",
+        "research",
+        "analysis",
+    ]
