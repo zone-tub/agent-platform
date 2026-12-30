@@ -16,12 +16,18 @@ class WorkflowDefinition:
     name: str
     agents: tuple[Agent, ...]
     mode: WorkflowMode = WorkflowMode.SEQUENTIAL
+    max_concurrency: int = 10
+    timeout_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise WorkflowValidationError("Workflow name must not be empty.")
         if not self.agents:
             raise WorkflowValidationError("A workflow must contain at least one agent.")
+        if isinstance(self.max_concurrency, bool) or not isinstance(self.max_concurrency, int) or self.max_concurrency < 1:
+            raise WorkflowValidationError("Workflow max_concurrency must be a positive integer.")
+        if self.timeout_seconds is not None and self.timeout_seconds <= 0:
+            raise WorkflowValidationError("Workflow timeout_seconds must be greater than zero.")
         ids = [agent.id for agent in self.agents]
         if len(ids) != len(set(ids)):
             raise WorkflowValidationError("Agent IDs must be unique.")
