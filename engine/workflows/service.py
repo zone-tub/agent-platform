@@ -31,6 +31,16 @@ class _Execution:
     task_handle: asyncio.Task[None] | None = None
 
 
+class _ConcurrencyLimitedRunner:
+    def __init__(self, runner: AgentRunner, limit: int):
+        self.runner = runner
+        self.semaphore = asyncio.Semaphore(limit)
+
+    async def run(self, agent, context):
+        async with self.semaphore:
+            return await self.runner.run(agent, context)
+
+
 class WorkflowExecutionService:
     def __init__(self, runner: AgentRunner, repository: WorkflowRepository | None = None):
         self.runner = runner
@@ -42,6 +52,8 @@ class WorkflowExecutionService:
         return {
             "name": definition.name,
             "mode": definition.mode.value,
+            "max_concurrency": definition.max_concurrency,
+            "timeout_seconds": definition.timeout_seconds,
             "agents": [
                 {
                     "id": agent.id,
@@ -136,8 +148,14 @@ class WorkflowExecutionService:
             if definition.mode == WorkflowMode.GRAPH
             else SequentialExecutor
         )
+        limited_runner = _ConcurrencyLimitedRunner(self.runner, definition.max_concurrency)
         try:
-            results = await executor_type(self.runner, on_event).run(task, definition.agents)
+            execution = executor_type(limited_runner, on_event).run(task, definition.agents)
+            results = (
+                await asyncio.wait_for(execution, timeout=definition.timeout_seconds)
+                if definition.timeout_seconds is not None
+                else await execution
+            )
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
@@ -146,6 +164,26 @@ class WorkflowExecutionService:
                 started_at=current.started_at,
                 finished_at=datetime.now(timezone.utc),
                 results=tuple(results),
+            )
+            self.repository.save_execution(record.snapshot, self._definition_data(definition))
+        except asyncio.TimeoutError:
+            timeout_message = f"Workflow timed out after {definition.timeout_seconds} seconds."
+            await self._publish(
+                record,
+                RuntimeEvent(
+                    name="workflow.timed_out",
+                    workflow_id=current.execution_id,
+                    data={"timeout_seconds": definition.timeout_seconds},
+                ),
+            )
+            record.snapshot = ExecutionSnapshot(
+                execution_id=current.execution_id,
+                workflow_name=current.workflow_name,
+                status="timed_out",
+                task=task,
+                started_at=current.started_at,
+                finished_at=datetime.now(timezone.utc),
+                error=timeout_message,
             )
             self.repository.save_execution(record.snapshot, self._definition_data(definition))
         except asyncio.CancelledError:
@@ -198,7 +236,7 @@ class WorkflowExecutionService:
         try:
             for event in record.events:
                 yield event
-            if record.snapshot.status in {"completed", "failed", "cancelled"}:
+            if record.snapshot.status in {"completed", "failed", "cancelled", "timed_out"}:
                 return
             while True:
                 event = await queue.get()
