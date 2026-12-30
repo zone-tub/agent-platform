@@ -317,3 +317,207 @@ async def test_llm_runner_persists_tool_transcript_before_and_after_execution(tm
     ]
     assert transcript[1]["message"]["tool_calls"][0]["function"]["name"] == "lookup"
     assert "durability" in transcript[2]["message"]["content"]
+
+
+@pytest.mark.asyncio
+async def test_llm_runner_replays_saved_tool_call_without_repeating_succeeded_side_effect(tmp_path):
+    import json
+
+    from engine.persistence import WorkflowRepository
+    from engine.providers.base import ProviderResponse
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'transcript-replay.db'}")
+    execution_id = "replay-execution"
+    agent_id = "researcher"
+    task = "Research durability."
+    initial_message = {
+        "role": "user",
+        "content": (
+            f"Task:\n{task}\n\n"
+            "Previous workflow output:\nNo previous output.\n\n"
+            "All completed agent outputs (JSON):\n{}"
+        ),
+    }
+    assistant_message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{
+            "id": "saved-call-1",
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "arguments": json.dumps({"query": "durability"}),
+            },
+        }],
+    }
+    repository.append_agent_transcript_message(
+        execution_id, agent_id, 0, 0, initial_message
+    )
+    repository.append_agent_transcript_message(
+        execution_id, agent_id, 0, 1, assistant_message
+    )
+    prepared = repository.prepare_tool_invocation(
+        execution_id,
+        agent_id,
+        0,
+        "lookup",
+        arguments_fingerprint({"query": "durability"}),
+        idempotency_key=invocation_idempotency_key(execution_id, agent_id, 0),
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+    repository.complete_tool_invocation(
+        prepared["invocation_id"], {"result": "durability found"}
+    )
+
+    handler_calls = []
+
+    class ResumeProvider:
+        def __init__(self):
+            self.messages = None
+
+        async def complete(self, *, messages, **kwargs):
+            self.messages = messages
+            return ProviderResponse(content="Recovery complete.")
+
+    provider = ResumeProvider()
+    registry = ToolRegistry()
+    registry.register(
+        Tool("lookup", "Look up information.", lambda query: handler_calls.append(query))
+    )
+    permissions = ToolPermissions(frozenset({"lookup"}))
+    runner = LLMRunner(
+        provider,
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    context = AgentContext(task)
+    context.state.update({
+        "tool_invocation_repository": repository,
+        "execution_id": execution_id,
+        "_agent_attempt": 0,
+        "resume_tool_transcript": True,
+    })
+
+    result = await runner.run(
+        Agent(agent_id, "Researcher", "Use tools.", tools=("lookup",)),
+        context,
+    )
+
+    assert result.output == "Recovery complete."
+    assert handler_calls == []
+    assert [message["role"] for message in provider.messages] == [
+        "user", "assistant", "tool"
+    ]
+    assert json.loads(provider.messages[-1]["content"]) == {
+        "result": "durability found"
+    }
+    transcript = repository.list_agent_transcript(execution_id, agent_id, 0)
+    assert [item["message"]["role"] for item in transcript] == [
+        "user", "assistant", "tool", "assistant"
+    ]
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_llm_runner_returns_saved_final_response_without_calling_provider(tmp_path):
+    from engine.persistence import WorkflowRepository
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'completed-transcript.db'}")
+    task = "Finish the saved task."
+    initial_message = {
+        "role": "user",
+        "content": (
+            f"Task:\n{task}\n\n"
+            "Previous workflow output:\nNo previous output.\n\n"
+            "All completed agent outputs (JSON):\n{}"
+        ),
+    }
+    repository.append_agent_transcript_message(
+        "completed-run", "writer", 0, 0, initial_message
+    )
+    repository.append_agent_transcript_message(
+        "completed-run",
+        "writer",
+        0,
+        1,
+        {"role": "assistant", "content": "Already completed."},
+    )
+
+    class NeverCalledProvider:
+        async def complete(self, **kwargs):
+            raise AssertionError("Provider must not be called for a saved final response.")
+
+    registry = ToolRegistry()
+    registry.register(Tool("lookup", "Lookup", lambda: "unused"))
+    permissions = ToolPermissions(frozenset({"lookup"}))
+    runner = LLMRunner(
+        NeverCalledProvider(),
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    context = AgentContext(task)
+    context.state.update({
+        "tool_invocation_repository": repository,
+        "execution_id": "completed-run",
+        "_agent_attempt": 0,
+        "resume_tool_transcript": True,
+    })
+
+    result = await runner.run(
+        Agent("writer", "Writer", "Write.", tools=("lookup",)),
+        context,
+    )
+
+    assert result.output == "Already completed."
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_llm_runner_rejects_transcript_for_different_agent_input(tmp_path):
+    from engine.persistence import WorkflowRepository
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'mismatched-transcript.db'}")
+    repository.append_agent_transcript_message(
+        "mismatch-run",
+        "writer",
+        0,
+        0,
+        {"role": "user", "content": "A different saved task."},
+    )
+
+    class NeverCalledProvider:
+        async def complete(self, **kwargs):
+            raise AssertionError("Provider must not be called for mismatched transcript input.")
+
+    registry = ToolRegistry()
+    registry.register(Tool("lookup", "Lookup", lambda: "unused"))
+    permissions = ToolPermissions(frozenset({"lookup"}))
+    runner = LLMRunner(
+        NeverCalledProvider(),
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    context = AgentContext("The current task.")
+    context.state.update({
+        "tool_invocation_repository": repository,
+        "execution_id": "mismatch-run",
+        "_agent_attempt": 0,
+        "resume_tool_transcript": True,
+    })
+
+    with pytest.raises(RuntimeError, match="does not match the current agent input"):
+        await runner.run(
+            Agent("writer", "Writer", "Write.", tools=("lookup",)),
+            context,
+        )
+    repository.engine.dispose()

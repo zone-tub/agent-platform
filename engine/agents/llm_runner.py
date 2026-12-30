@@ -52,9 +52,120 @@ class LLMRunner:
             message,
         )
 
+    async def _restore_tool_transcript(
+        self,
+        agent: Agent,
+        context: AgentContext,
+        initial_message: dict[str, Any],
+        available: list,
+    ) -> tuple[list[dict[str, Any]], int, int, str | None]:
+        repository = context.state.get("tool_invocation_repository")
+        execution_id = context.state.get("execution_id")
+        if repository is None or not execution_id:
+            raise RuntimeError(
+                "Transcript replay requires durable invocation persistence and an execution ID."
+            )
+        attempt_index = context.state.get(
+            "resume_agent_attempt", context.state.get("_agent_attempt", 0)
+        )
+        records = repository.list_agent_transcript(
+            execution_id, agent.id, attempt_index
+        )
+        if not records:
+            raise RuntimeError(
+                f"No saved transcript exists for agent {agent.id!r} attempt {attempt_index}."
+            )
+        if [item["sequence"] for item in records] != list(range(len(records))):
+            raise RuntimeError("Saved tool transcript has a sequence gap.")
+        if records[0]["message"] != initial_message:
+            raise RuntimeError(
+                "Saved tool transcript does not match the current agent input; refusing replay."
+            )
+
+        messages: list[dict[str, Any]] = []
+        call_index = 0
+        cursor = 0
+        available_names = {tool.name for tool in available}
+        while cursor < len(records):
+            message = records[cursor]["message"]
+            if message.get("role") == "assistant" and message.get("tool_calls"):
+                messages.append(message)
+                cursor += 1
+                for saved_call in message["tool_calls"]:
+                    function = saved_call.get("function", {})
+                    tool_name = function.get("name")
+                    if not isinstance(tool_name, str) or tool_name not in available_names:
+                        raise PermissionError(
+                            f"Saved transcript requests unavailable tool {tool_name!r}."
+                        )
+                    raw_arguments = function.get("arguments", "{}")
+                    try:
+                        arguments = (
+                            json.loads(raw_arguments)
+                            if isinstance(raw_arguments, str)
+                            else raw_arguments
+                        )
+                    except (TypeError, ValueError) as exc:
+                        raise RuntimeError(
+                            "Saved transcript contains invalid tool-call arguments."
+                        ) from exc
+                    if not isinstance(arguments, dict):
+                        raise RuntimeError(
+                            "Saved transcript tool-call arguments must be a JSON object."
+                        )
+
+                    if cursor < len(records):
+                        next_message = records[cursor]["message"]
+                        if (
+                            next_message.get("role") != "tool"
+                            or next_message.get("tool_call_id") != saved_call.get("id")
+                        ):
+                            raise RuntimeError(
+                                "Saved transcript tool results are out of order; refusing replay."
+                            )
+                        messages.append(next_message)
+                        cursor += 1
+                    else:
+                        result = await self.tool_executor.execute(
+                            agent_id=agent.id,
+                            call=ToolCall(tool_name=tool_name, arguments=arguments),
+                            approval_handler=context.state.get("approval_handler"),
+                            invocation_repository=repository,
+                            execution_id=execution_id,
+                            call_index=call_index,
+                        )
+                        tool_message = {
+                            "role": "tool",
+                            "tool_call_id": saved_call.get("id"),
+                            "content": json.dumps(result.output, default=str),
+                        }
+                        repository.append_agent_transcript_message(
+                            execution_id,
+                            agent.id,
+                            attempt_index,
+                            cursor,
+                            tool_message,
+                        )
+                        messages.append(tool_message)
+                        cursor += 1
+                    call_index += 1
+                continue
+
+            if message.get("role") == "tool":
+                raise RuntimeError(
+                    "Saved transcript contains an unpaired tool result; refusing replay."
+                )
+            messages.append(message)
+            cursor += 1
+
+        final_output = None
+        if messages and messages[-1].get("role") == "assistant":
+            final_output = messages[-1].get("content")
+        return messages, call_index, cursor, final_output
+
     async def run(self, agent: Agent, context: AgentContext) -> AgentResult:
         model = agent.model or self.default_model
-        messages: list[dict[str, Any]] = [{
+        initial_message: dict[str, Any] = {
             "role": "user",
             "content": (
                 f"Task:\n{context.task}\n\n"
@@ -63,7 +174,8 @@ class LLMRunner:
                 f"All completed agent outputs (JSON):\n"
                 f"{json.dumps(context.state.get('agent_outputs', {}), ensure_ascii=False, default=str)}"
             ),
-        }]
+        }
+        messages: list[dict[str, Any]] = [initial_message]
 
         available = self._available_tools(agent)
         if agent.tools and not available:
@@ -94,16 +206,29 @@ class LLMRunner:
 
         schemas = [self._tool_schema(tool) for tool in available]
         usage_totals: dict[str, int] = {}
-        # The transcript is append-only within an agent attempt. The tool-call
-        # response is stored before any corresponding handler can run.
-        transcript_sequence = 0
-        self._persist_transcript_message(
-            context, agent.id, transcript_sequence, messages[0]
-        )
-        transcript_sequence += 1
-        # Reset for each agent attempt so a retry reuses the same durable call
-        # positions. A changed tool or argument at a position is rejected by the ledger.
-        call_index = 0
+        if context.state.get("resume_tool_transcript"):
+            messages, call_index, transcript_sequence, saved_output = (
+                await self._restore_tool_transcript(
+                    agent, context, initial_message, available
+                )
+            )
+            if saved_output is not None:
+                return AgentResult(
+                    agent_id=agent.id,
+                    output=saved_output,
+                    usage=None,
+                )
+        else:
+            # The transcript is append-only within an agent attempt. The tool-call
+            # response is stored before any corresponding handler can run.
+            transcript_sequence = 0
+            self._persist_transcript_message(
+                context, agent.id, transcript_sequence, messages[0]
+            )
+            transcript_sequence += 1
+            # Reset for each agent attempt so a retry reuses the same durable call
+            # positions. A changed tool or argument at a position is rejected by the ledger.
+            call_index = 0
         for _ in range(self.max_tool_rounds + 1):
             response = await self.provider.complete(
                 model=model,

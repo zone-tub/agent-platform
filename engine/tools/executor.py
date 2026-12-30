@@ -65,7 +65,47 @@ class ToolExecutor:
             )
 
         tool = self.registry.get(call.tool_name)
-        if tool.requires_approval:
+        existing_invocation = None
+        approval_id = None
+        if invocation_repository is not None:
+            if not execution_id or call_index is None:
+                raise ValueError(
+                    "execution_id and call_index are required when invocation persistence is enabled."
+                )
+            existing_invocation = invocation_repository.get_tool_invocation_at_position(
+                execution_id, agent_id, call_index
+            )
+            if existing_invocation is not None:
+                expected_fingerprint = arguments_fingerprint(call.arguments)
+                if (
+                    existing_invocation["tool_name"] != call.tool_name
+                    or existing_invocation["arguments_fingerprint"] != expected_fingerprint
+                ):
+                    raise ToolInvocationRecoveryError(
+                        "Saved tool invocation does not match the replayed tool name and arguments."
+                    )
+                if existing_invocation["status"] == "succeeded":
+                    return ToolResult(
+                        tool_name=call.tool_name,
+                        output=existing_invocation["output"],
+                    )
+                if existing_invocation["status"] in ("running", "failed") and not tool.supports_idempotency:
+                    detail = (
+                        "previously failed" if existing_invocation["status"] == "failed"
+                        else "is still running"
+                    )
+                    raise ToolInvocationRecoveryError(
+                        f"Tool invocation {existing_invocation['invocation_id']} {detail}; "
+                        "its external outcome is unknown and the registered tool has no "
+                        "idempotency contract, so it will not be replayed."
+                    )
+                approval_id = existing_invocation.get("approval_id")
+                if tool.requires_approval and not approval_id:
+                    raise ToolApprovalDenied(
+                        "Saved approved tool invocation has no linked approval record."
+                    )
+
+        if tool.requires_approval and existing_invocation is None:
             handler = approval_handler or self.approval_handler
             if handler is None:
                 raise ToolApprovalDenied(
@@ -91,6 +131,9 @@ class ToolExecutor:
                 raise ToolApprovalDenied(
                     f"Execution of {call.tool_name!r} was not approved."
                 )
+            approval_id = (
+                approval_result if isinstance(approval_result, str) else None
+            )
 
         if tool.supports_idempotency and tool.idempotency_key_parameter in call.arguments:
             raise ValueError(
@@ -98,7 +141,6 @@ class ToolExecutor:
                 f"{tool.idempotency_key_parameter!r}."
             )
 
-        approval_id = approval_result if tool.requires_approval and isinstance(approval_result, str) else None
         if tool.requires_approval and invocation_repository is not None and approval_id is None:
             raise ToolApprovalDenied(
                 "Durable invocation persistence requires an approval handler to return "
@@ -110,10 +152,6 @@ class ToolExecutor:
                 f"Idempotent tool {call.tool_name!r} requires durable invocation persistence."
             )
         if invocation_repository is not None:
-            if not execution_id or call_index is None:
-                raise ValueError(
-                    "execution_id and call_index are required when invocation persistence is enabled."
-                )
             fingerprint = arguments_fingerprint(call.arguments)
             invocation = invocation_repository.prepare_tool_invocation(
                 execution_id,
@@ -133,14 +171,9 @@ class ToolExecutor:
                 )
             if invocation["status"] in ("running", "failed"):
                 if not tool.supports_idempotency:
-                    detail = (
-                        "previously failed" if invocation["status"] == "failed"
-                        else "is still running"
-                    )
                     raise ToolInvocationRecoveryError(
-                        f"Tool invocation {invocation['invocation_id']} {detail}; "
-                        "its external outcome is unknown and the registered tool has no "
-                        "idempotency contract, so it will not be replayed."
+                        f"Tool invocation {invocation['invocation_id']} has an uncertain outcome "
+                        "and the registered tool has no idempotency contract, so it will not be replayed."
                     )
                 age_seconds = (
                     datetime.now(timezone.utc) - invocation["created_at"]

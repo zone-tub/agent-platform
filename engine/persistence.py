@@ -710,6 +710,22 @@ class WorkflowRepository:
             record = session.get(WorkflowToolInvocationRecord, invocation_id)
             return self._tool_invocation_data(record) if record is not None else None
 
+    def get_tool_invocation_at_position(
+        self, execution_id: str, agent_id: str, call_index: int
+    ) -> dict[str, Any] | None:
+        """Return the invocation occupying one stable per-agent call position."""
+        if isinstance(call_index, bool) or not isinstance(call_index, int) or call_index < 0:
+            raise ValueError("call_index must be a non-negative integer.")
+        with self.sessions() as session:
+            record = session.scalar(
+                select(WorkflowToolInvocationRecord).where(
+                    WorkflowToolInvocationRecord.execution_id == execution_id,
+                    WorkflowToolInvocationRecord.agent_id == agent_id,
+                    WorkflowToolInvocationRecord.call_index == call_index,
+                )
+            )
+            return self._tool_invocation_data(record) if record is not None else None
+
     def list_tool_invocations(
         self, execution_id: str, agent_id: str | None = None
     ) -> tuple[dict[str, Any], ...]:

@@ -2,7 +2,7 @@
 
 ## Status
 
-The durable invocation ledger, explicit idempotency contracts, append-only per-agent transcript persistence, and approval-to-invocation identity linkage are implemented. Transcript replay, crash-boundary failure injection, and strict tool-calling resume reconciliation remain incomplete. This document does not enable tool-calling workflow resume; workflows containing tool-calling agents must continue to be rejected by the resume endpoint.
+The durable invocation ledger, explicit idempotency contracts, append-only per-agent transcript persistence, and approval-to-invocation identity linkage are implemented. Transcript replay primitives are implemented behind an explicit runner state flag, but crash-boundary failure injection and strict tool-calling resume reconciliation remain incomplete. This document does not enable tool-calling workflow resume; workflows containing tool-calling agents must continue to be rejected by the resume endpoint.
 
 ## Problem
 
@@ -46,7 +46,7 @@ The platform cannot verify that a downstream service honors the key or retains d
 
 ## Model-response replay
 
-The runtime now stores an append-only transcript per execution, agent, and agent attempt. Each message has a stable sequence position: the initial user message is stored first, assistant messages containing tool calls are stored before any handler runs, tool-result messages are stored after the invocation result is durable, and the final assistant response is stored last. Re-appending identical content at a position is idempotent, while changed content at an existing position is rejected. Transcript persistence is a foundation only; the runner does not yet restore and continue a saved transcript after interruption. Transcript records can contain sensitive prompts, arguments, and outputs, so database access and retention must be controlled.
+The runtime now stores an append-only transcript per execution, agent, and agent attempt. Each message has a stable sequence position: the initial user message is stored first, assistant messages containing tool calls are stored before any handler runs, tool-result messages are stored after the invocation result is durable, and the final assistant response is stored last. Re-appending identical content at a position is idempotent, while changed content at an existing position is rejected. The LLM runner now has an explicit transcript-replay path for controlled recovery tests and orchestration. It restores the saved message order, validates the original user input, reuses successful invocation outputs without rerunning handlers, and reconstructs a missing tool-result transcript entry from the durable invocation ledger. It fails closed on sequence gaps, mismatched inputs, changed tool identities, or out-of-order tool results. This replay path is not yet connected to the public workflow resume service. Transcript records can contain sensitive prompts, arguments, and outputs, so database access and retention must be controlled.
 
 Stable invocation indexes alone are insufficient if the model changes its tool-call sequence after restart. The runtime must persist the assistant tool-call message and the corresponding tool results as a per-agent continuation checkpoint, or otherwise prove that replay is following the same ordered call sequence.
 

@@ -358,6 +358,19 @@ async def test_approved_tool_invocation_is_linked_to_exact_approval_identity(tmp
     assert approval.arguments_fingerprint == fingerprint
     assert invocation["approval_id"] == approval.approval_id
 
+    async def approval_must_not_be_requested(*args):
+        raise AssertionError("A saved invocation must reuse its existing approval.")
+
+    replayed = await executor.execute(
+        agent_id="publisher",
+        call=ToolCall("publish", arguments),
+        approval_handler=approval_must_not_be_requested,
+        invocation_repository=repository,
+        execution_id="execution-approved",
+        call_index=4,
+    )
+    assert replayed.output == {"published": "doc-approval"}
+
     with pytest.raises(ValueError, match="does not authorize this exact tool invocation"):
         repository.prepare_tool_invocation(
             "execution-approved",
