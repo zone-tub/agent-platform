@@ -1,6 +1,6 @@
 # Agent Platform
 
-An open-source platform for building, orchestrating, and deploying collaborative AI agents.
+An open-source platform for building and orchestrating collaborative AI agents.
 
 The project provides a Python workflow engine, a FastAPI interface, and an extensible agent runtime.
 
