@@ -37,6 +37,7 @@ def tool_contract_fingerprint(tool: Tool) -> str:
     """Fingerprint the declared tool contract; bump contract_version for behavior changes."""
     contract = {
         "name": tool.name,
+        "description": tool.description,
         "contract_version": tool.contract_version,
         "parameters": tool.parameters,
         "requires_approval": tool.requires_approval,
