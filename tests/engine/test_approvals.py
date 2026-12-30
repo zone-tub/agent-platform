@@ -130,6 +130,7 @@ async def test_approval_api_requires_token_and_exposes_pending_decisions():
     execution_id = await service.start(
         WorkflowDefinition("API approval", (Agent("publisher", "Publisher", "Publish"),)),
         "Publish",
+        owner_id="reviewer-1",
     )
     async with AsyncClient(
         transport=ASGITransport(app=create_app(service, api_keys={"secret-token-that-is-at-least-32-characters": {"subject": "reviewer-1", "roles": ["approver"]}})),
@@ -286,6 +287,7 @@ async def test_tool_specific_approval_roles_are_enforced():
     execution_id = await service.start(
         WorkflowDefinition("Role approval", (Agent("deployer", "Deployer", "Deploy"),)),
         "Deploy release",
+        owner_id="release-admin",
     )
     for _ in range(100):
         requests = service.approvals(execution_id)
@@ -327,7 +329,7 @@ async def test_tool_specific_approval_roles_are_enforced():
             json={"approved": True},
         )
 
-    assert hidden.status_code == 200 and hidden.json() == []
+    assert hidden.status_code == 404
     assert visible.status_code == 200 and len(visible.json()) == 1
     assert denied.status_code == 403
     assert allowed.status_code == 200
