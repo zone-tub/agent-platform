@@ -47,6 +47,7 @@ class SequentialExecutor:
                     attempts=attempt + 1,
                     attempt_duration_seconds=perf_counter() - attempt_started,
                     duration_seconds=perf_counter() - agent_started,
+                    **({"usage": result.usage} if result.usage is not None else {}),
                 )
                 return result
             except asyncio.CancelledError:
