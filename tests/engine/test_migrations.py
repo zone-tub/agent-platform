@@ -22,6 +22,11 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
         assert {"ix_workflow_executions_workflow_name", "ix_workflow_executions_status", "ix_workflow_executions_owner_id"}.issubset(
             {item["name"] for item in inspector.get_indexes("workflow_executions")}
         )
+        assert {"ix_api_key_events_key_id"}.issubset(
+            {item["name"] for item in inspector.get_indexes("api_key_events")}
+        )
+        audit_columns = {item["name"] for item in inspector.get_columns("api_key_events")}
+        assert {"event_id", "key_id", "actor_subject", "action", "details_json", "created_at"}.issubset(audit_columns)
     finally:
         engine.dispose()
 
