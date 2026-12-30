@@ -396,8 +396,14 @@ class WorkflowExecutionService:
                 record.snapshot, record.definition_data, record.owner_id,
                 lease_worker_id=record.lease_worker_id,
             )
-        except ValueError as exc:
-            if "worker lease" not in str(exc).lower():
+        except Exception as exc:
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    current.execution_id, record.lease_worker_id
+                )
+            if not isinstance(exc, ValueError) or "worker lease" not in str(exc).lower():
                 raise
             record.lease_lost = True
             record.snapshot = ExecutionSnapshot(
