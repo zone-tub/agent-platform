@@ -33,6 +33,25 @@ class LLMRunner:
         self.permissions = permissions
         self.max_tool_rounds = max_tool_rounds
 
+    @staticmethod
+    def _persist_transcript_message(
+        context: AgentContext,
+        agent_id: str,
+        sequence: int,
+        message: dict[str, Any],
+    ) -> None:
+        repository = context.state.get("tool_invocation_repository")
+        execution_id = context.state.get("execution_id")
+        if repository is None or not execution_id:
+            return
+        repository.append_agent_transcript_message(
+            execution_id,
+            agent_id,
+            context.state.get("_agent_attempt", 0),
+            sequence,
+            message,
+        )
+
     async def run(self, agent: Agent, context: AgentContext) -> AgentResult:
         model = agent.model or self.default_model
         messages: list[dict[str, Any]] = [{
@@ -75,6 +94,13 @@ class LLMRunner:
 
         schemas = [self._tool_schema(tool) for tool in available]
         usage_totals: dict[str, int] = {}
+        # The transcript is append-only within an agent attempt. The tool-call
+        # response is stored before any corresponding handler can run.
+        transcript_sequence = 0
+        self._persist_transcript_message(
+            context, agent.id, transcript_sequence, messages[0]
+        )
+        transcript_sequence += 1
         # Reset for each agent attempt so a retry reuses the same durable call
         # positions. A changed tool or argument at a position is rejected by the ledger.
         call_index = 0
@@ -89,6 +115,10 @@ class LLMRunner:
             if not response.tool_calls:
                 if response.content is None:
                     raise RuntimeError("Provider returned neither text nor tool calls.")
+                final_message = {"role": "assistant", "content": response.content}
+                self._persist_transcript_message(
+                    context, agent.id, transcript_sequence, final_message
+                )
                 return AgentResult(
                     agent_id=agent.id,
                     output=response.content,
@@ -108,6 +138,10 @@ class LLMRunner:
                 } for call in response.tool_calls],
             }
             messages.append(assistant_message)
+            self._persist_transcript_message(
+                context, agent.id, transcript_sequence, assistant_message
+            )
+            transcript_sequence += 1
 
             for call in response.tool_calls:
                 if call.name not in {tool.name for tool in available}:
@@ -125,11 +159,16 @@ class LLMRunner:
                     call_index=call_index,
                 )
                 call_index += 1
-                messages.append({
+                tool_message = {
                     "role": "tool",
                     "tool_call_id": call.id,
                     "content": json.dumps(result.output, default=str),
-                })
+                }
+                messages.append(tool_message)
+                self._persist_transcript_message(
+                    context, agent.id, transcript_sequence, tool_message
+                )
+                transcript_sequence += 1
 
         raise RuntimeError(
             f"Agent {agent.id!r} exceeded the maximum of {self.max_tool_rounds} tool rounds."

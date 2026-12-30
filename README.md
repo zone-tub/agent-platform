@@ -137,7 +137,9 @@ The tool invocation ledger is wired into model-driven tool execution. Before a h
 
 An invocation found in `running` or `failed` is blocked from replay because the external side effect may already have occurred. A `prepared` invocation can proceed because the handler is only called after the durable transition to `running`. If persisting a successful handler result fails, the record remains `running` and is therefore blocked rather than replayed. Human approval happens before the invocation is prepared, so rejected approvals do not create tool invocation records. The ledger does not provide exactly-once execution, and its idempotency key is recorded locally; it is not yet passed to tool handlers or external services.
 
-Tool-calling workflows remain ineligible for interrupted-workflow resume. Durable transcript replay, approval linkage, external idempotency contracts, and failure-injection requirements are still pending; see [docs/safe-tool-recovery.md](docs/safe-tool-recovery.md).
+Tool-calling workflows remain ineligible for interrupted-workflow resume. The runtime now persists an ordered, append-only per-agent transcript for each attempt: the initial user message, each assistant tool-call response before handlers run, each tool result after it is persisted, and the final assistant response. Transcript positions are unique and immutable; writing different content to an existing position fails closed. This is a durable transcript foundation, not replay: the runtime does not yet load a saved transcript to continue an interrupted agent.
+
+Transcripts can contain prompts, tool arguments, and tool outputs, including sensitive values. Restrict database access, apply appropriate retention and backup controls, and avoid placing credentials or secrets in prompts and tool arguments. Approval API redaction does not redact transcript records. Approval-to-invocation linkage, external idempotency contracts, transcript replay, and failure-injection requirements remain pending; see [docs/safe-tool-recovery.md](docs/safe-tool-recovery.md).
 
 ## Persistent workflow storage
 
@@ -153,7 +155,7 @@ Install the PostgreSQL driver with the project dependencies:
 python -m pip install -e ".[dev]"
 ```
 
-Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`, workflow ownership by `0003_execution_owner`, approval decision attribution by `0004_approval_decided_by`, persistent API-key records by `0005_api_keys`, API-key administration audit history by `0006_api_key_events`, immutable workflow-definition versions by `0007_workflow_versions`, owner-scoped workflow version history by `0008_workflow_version_owner`, safe legacy workflow-version owner backfill by `0009_backfill_workflow_version_owner`, durable per-agent execution checkpoints by `0010_workflow_agent_checkpoints`, and durable tool invocation lifecycle records by `0011_workflow_tool_invocations`. Apply migrations before starting the API or using a new database:
+Database schema changes are managed with Alembic. The approval-history table is introduced by migration `0002_tool_approvals`, workflow ownership by `0003_execution_owner`, approval decision attribution by `0004_approval_decided_by`, persistent API-key records by `0005_api_keys`, API-key administration audit history by `0006_api_key_events`, immutable workflow-definition versions by `0007_workflow_versions`, owner-scoped workflow version history by `0008_workflow_version_owner`, safe legacy workflow-version owner backfill by `0009_backfill_workflow_version_owner`, durable per-agent execution checkpoints by `0010_workflow_agent_checkpoints`, durable tool invocation lifecycle records by `0011_workflow_tool_invocations`, and ordered per-agent model/tool transcripts by `0012_workflow_agent_transcripts`. Apply migrations before starting the API or using a new database:
 
 ```powershell
 python -m alembic upgrade head
