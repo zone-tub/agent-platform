@@ -68,6 +68,10 @@ class LLMRunner:
         A tool agent with no transcript and no invocation records has not issued
         a durable tool call and can safely start normally.
         """
+        if not hasattr(self.provider, "complete"):
+            raise ToolTranscriptRecoveryError(
+                "The configured model provider does not support tool-calling recovery."
+            )
         try:
             available = self._available_tools(agent)
         except Exception as exc:
@@ -253,7 +257,7 @@ class LLMRunner:
         repository = context.state.get("tool_invocation_repository")
         execution_id = context.state.get("execution_id")
         if repository is None or not execution_id:
-            raise RuntimeError(
+            raise ToolTranscriptRecoveryError(
                 "Transcript replay requires durable invocation persistence and an execution ID."
             )
         attempt_index = context.state.get(
@@ -286,7 +290,7 @@ class LLMRunner:
                     function = saved_call.get("function", {})
                     tool_name = function.get("name")
                     if not isinstance(tool_name, str) or tool_name not in available_names:
-                        raise PermissionError(
+                        raise ToolTranscriptRecoveryError(
                             f"Saved transcript requests unavailable tool {tool_name!r}."
                         )
                     raw_arguments = function.get("arguments", "{}")
@@ -318,7 +322,7 @@ class LLMRunner:
                             execution_id, agent.id, call_index
                         )
                         if invocation is None:
-                            raise RuntimeError(
+                            raise ToolTranscriptRecoveryError(
                                 "Saved transcript contains a tool result without a durable invocation."
                             )
                         if (
@@ -327,7 +331,7 @@ class LLMRunner:
                             != self._arguments_fingerprint(arguments)
                             or invocation["status"] != "succeeded"
                         ):
-                            raise RuntimeError(
+                            raise ToolTranscriptRecoveryError(
                                 "Saved tool result does not match a succeeded durable invocation."
                             )
                         tool = next(item for item in available if item.name == tool_name)
@@ -344,12 +348,12 @@ class LLMRunner:
                                 or approval["arguments_fingerprint"]
                                 != invocation["arguments_fingerprint"]
                             ):
-                                raise RuntimeError(
+                                raise ToolTranscriptRecoveryError(
                                     "Saved tool result has no matching approved authorization."
                                 )
                         expected_content = json.dumps(invocation["output"], default=str)
                         if next_message.get("content") != expected_content:
-                            raise RuntimeError(
+                            raise ToolTranscriptRecoveryError(
                                 "Saved tool result content differs from the durable invocation output."
                             )
                         messages.append(next_message)
