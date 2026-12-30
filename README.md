@@ -107,7 +107,7 @@ Optional request timeout (seconds): `AGENT_PLATFORM_MODEL_TIMEOUT` (default: `60
 
 ## Workflow execution API
 
-The API exposes workflow execution endpoints when a `WorkflowExecutionService` is injected into `create_app`. The default exported `app` intentionally has no model provider configured, so workflow-run requests return HTTP 503 until the application is wired to a real `AgentRunner`.
+The API exposes workflow execution endpoints when a `WorkflowExecutionService` is available. The exported `app` calls `create_default_workflow_service()` at startup: when `AGENT_PLATFORM_MODEL` and the required provider settings are configured, workflow routes are enabled; otherwise the app remains in health-only mode and workflow-run requests return HTTP 503. Tests and custom deployments can inject a `WorkflowExecutionService` into `create_app`.
 
 - `POST /workflows/runs` starts a workflow and returns an execution ID.
 - `GET /workflows/runs?limit=50` returns persisted execution history.
