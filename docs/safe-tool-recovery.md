@@ -16,7 +16,7 @@ Human approval introduces a related boundary: an approval can be granted before 
 2. Never rerun an uncertain side effect unless the tool has an explicit idempotency contract and receives the same stable idempotency key.
 3. Never return a previously stored tool result for a different tool name or different arguments.
 4. If the model produces a different call sequence during replay, fail closed rather than matching calls by position alone.
-5. Preserve the current default: workflows with tools are not resumable until every tool call in the interrupted execution can be reconciled safely.
+5. Resume tool-calling workflows only when every persisted tool call can be reconciled safely; ambiguous or unsafe calls must remain interrupted.
 6. A tool that does not support idempotency remains non-resumable if its invocation outcome is uncertain.
 7. Do not describe this as exactly-once execution. The platform can provide deduplicated retries only when the external tool handler and its downstream service honor the idempotency key.
 
@@ -50,7 +50,7 @@ The platform cannot verify that a downstream service honors the key or retains d
 
 ## Model-response replay
 
-The runtime now stores an append-only transcript per execution, agent, and agent attempt. Each message has a stable sequence position: the initial user message is stored first, assistant messages containing tool calls are stored before any handler runs, tool-result messages are stored after the invocation result is durable, and the final assistant response is stored last. Re-appending identical content at a position is idempotent, while changed content at an existing position is rejected. The LLM runner now has an explicit transcript-replay path for controlled recovery tests and orchestration. It restores the saved message order, validates the original user input, reuses successful invocation outputs without rerunning handlers, and reconstructs a missing tool-result transcript entry from the durable invocation ledger. It fails closed on sequence gaps, mismatched inputs, changed tool identities, or out-of-order tool results. This replay path is not yet connected to the public workflow resume service. Transcript records can contain sensitive prompts, arguments, and outputs, so database access and retention must be controlled.
+The runtime now stores an append-only transcript per execution, agent, and agent attempt. Each message has a stable sequence position: the initial user message is stored first, assistant messages containing tool calls are stored before any handler runs, tool-result messages are stored after the invocation result is durable, and the final assistant response is stored last. Re-appending identical content at a position is idempotent, while changed content at an existing position is rejected. The LLM runner now has an explicit transcript-replay path for controlled recovery tests and orchestration. It restores the saved message order, validates the original user input, reuses successful invocation outputs without rerunning handlers, and reconstructs a missing tool-result transcript entry from the durable invocation ledger. It fails closed on sequence gaps, mismatched inputs, changed tool identities, or out-of-order tool results. This replay path is connected to the owner-scoped workflow resume service. On API startup, interrupted executions are also automatically passed through the same strict preflight and replay path; unsafe executions remain interrupted for manual reconciliation. Transcript records can contain sensitive prompts, arguments, and outputs, so database access and retention must be controlled.
 
 Stable invocation indexes alone are insufficient if the model changes its tool-call sequence after restart. The runtime must persist the assistant tool-call message and the corresponding tool results as a per-agent continuation checkpoint, or otherwise prove that replay is following the same ordered call sequence.
 
@@ -105,6 +105,10 @@ Otherwise return a conflict and leave the workflow interrupted for manual reconc
 - Restart with pending, approved, rejected, and interrupted approvals.
 - Verify that a pending approval never runs a tool and that an approval cannot be reused for a different invocation.
 - Verify owner scoping and that existing tool-free recovery remains unchanged.
+
+## Automatic startup recovery
+
+When the API starts, it marks active executions with missing or expired worker leases as interrupted, then attempts to resume every interrupted execution in oldest-first order. Recovery uses the same owner-independent internal path and strict checkpoint, transcript, tool-contract, approval, and idempotency validation as the explicit resume endpoint. Durable execution leases ensure that only one API process can claim a particular run when several processes start against the same database. A run that fails validation is reported in the application's `workflow_recovery_report` and remains interrupted; startup continues with the remaining runs. Set `auto_resume_interrupted=False` in `create_app` to disable automatic recovery for an embedded deployment.
 
 ## Operational limitation
 
