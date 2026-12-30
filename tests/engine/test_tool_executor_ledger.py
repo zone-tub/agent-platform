@@ -471,3 +471,29 @@ async def test_changed_tool_contract_version_blocks_invocation_replay(tmp_path):
 
     assert calls == [("v1", "same")]
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_legacy_uncertain_invocation_without_contract_fingerprint_is_blocked(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'legacy-contract.db'}")
+    prepared = repository.prepare_tool_invocation(
+        "legacy-run", "worker", 0, "perform", arguments_fingerprint({"value": 1})
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+    called = False
+
+    def handler(value):
+        nonlocal called
+        called = True
+        return value
+
+    with pytest.raises(ToolInvocationRecoveryError, match="Legacy tool invocation"):
+        await _executor(handler).execute(
+            agent_id="worker",
+            call=ToolCall("perform", {"value": 1}),
+            invocation_repository=repository,
+            execution_id="legacy-run",
+            call_index=0,
+        )
+    assert called is False
+    repository.engine.dispose()
