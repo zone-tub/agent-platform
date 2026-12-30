@@ -24,9 +24,10 @@ A worker acquires the lease before scheduling execution and renews it periodical
 5. [Complete] Release leases on terminal completion, failure, or cancellation.
 6. [Complete] Make approval decisions durable and pollable across processes.
 7. [Complete] Persist cancellation requests and poll the durable event log for cross-process event streaming.
+8. [Complete] Enforce one shared agent concurrency cap across all API processes with expiring database-backed slots.
 
 ## Safety limits
 
 A lease is coordination, not an exactly-once guarantee. Tool invocation records and idempotency contracts remain the protection against uncertain external side effects. A worker that loses ownership must stop before starting additional side effects. The current lease primitives do not provide a fencing token to arbitrary external services.
 
-Multiple API processes can share execution ownership, approval decisions, cancellation requests, and event streams through database-backed coordination. Per-process concurrency caps are not cluster-wide. The lease is not a fencing token accepted by arbitrary external services, so tool idempotency and invocation-ledger safeguards remain necessary.
+Multiple API processes can share execution ownership, approval decisions, cancellation requests, and event streams through database-backed coordination. Migration `0018_workflow_agent_slots` adds a fixed-size shared slot pool for active agent calls; each process must configure the same `AGENT_PLATFORM_MAX_CONCURRENT_AGENTS` value. Slots are renewed while their execution lease is valid and expire after worker loss. Workflow-level concurrency limits remain enforced locally within the owning process. The lease is not a fencing token accepted by arbitrary external services, so tool idempotency and invocation-ledger safeguards remain necessary.

@@ -5,6 +5,7 @@ import os
 
 from engine.agents.llm_runner import LLMRunner
 from engine.providers.openai_compatible import OpenAICompatibleProvider
+from engine.persistence import WorkflowRepository
 from engine.workflows.service import WorkflowExecutionService
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -55,4 +56,7 @@ def create_default_workflow_service(
         timeout=timeout,
     )
     runner = LLMRunner(provider=provider, default_model=model)
-    return WorkflowExecutionService(runner, max_concurrent_agents=max_concurrent_agents)
+    repository = WorkflowRepository(env.get("AGENT_PLATFORM_DATABASE_URL"))
+    return WorkflowExecutionService(
+        runner, repository, max_concurrent_agents=max_concurrent_agents
+    )

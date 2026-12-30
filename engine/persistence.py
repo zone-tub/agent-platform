@@ -60,6 +60,19 @@ class WorkflowExecutionLeaseRecord(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
 
 
+
+
+class WorkflowAgentSlotRecord(Base):
+    __tablename__ = "workflow_agent_slots"
+
+    slot_number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    execution_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    agent_id: Mapped[str | None] = mapped_column(String(255))
+    worker_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
+
 class WorkflowAgentCheckpointRecord(Base):
     __tablename__ = "workflow_agent_checkpoints"
 
@@ -426,6 +439,162 @@ class WorkflowRepository:
         with self.sessions() as session:
             record = session.get(WorkflowExecutionRecord, execution_id)
             return record is not None and record.cancel_requested_at is not None
+
+
+    def ensure_agent_concurrency_slots(self, capacity: int) -> None:
+        """Create the shared slot pool once and require a consistent cluster capacity."""
+        if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 1:
+            raise ValueError("capacity must be a positive integer.")
+        try:
+            with self.sessions.begin() as session:
+                existing = session.scalar(
+                    select(WorkflowAgentSlotRecord.slot_number).limit(1)
+                )
+                if existing is None:
+                    session.add_all(
+                        WorkflowAgentSlotRecord(slot_number=index)
+                        for index in range(capacity)
+                    )
+                else:
+                    count = session.query(WorkflowAgentSlotRecord).count()
+                    if count != capacity:
+                        raise ValueError(
+                            "Configured max_concurrent_agents must match the shared "
+                            f"database slot capacity ({count}); all API processes must "
+                            "use the same cluster-wide limit."
+                        )
+        except IntegrityError:
+            # Concurrent first-start attempts may race while creating the same pool.
+            with self.sessions() as session:
+                count = session.query(WorkflowAgentSlotRecord).count()
+            if count != capacity:
+                raise ValueError(
+                    "Concurrent initialization produced an unexpected shared agent slot capacity."
+                )
+
+    def acquire_agent_slot(
+        self,
+        execution_id: str,
+        agent_id: str,
+        worker_id: str,
+        ttl_seconds: float,
+        now: datetime | None = None,
+    ) -> int | None:
+        """Atomically claim one shared agent slot, or return None when saturated."""
+        if ttl_seconds <= 0:
+            raise ValueError("ttl_seconds must be positive.")
+        timestamp = now or datetime.now(timezone.utc)
+        expires_at = timestamp + timedelta(seconds=ttl_seconds)
+        with self.sessions.begin() as session:
+            self._validate_execution_lease(session, execution_id, worker_id, timestamp)
+            existing = session.scalar(
+                select(WorkflowAgentSlotRecord).where(
+                    WorkflowAgentSlotRecord.execution_id == execution_id,
+                    WorkflowAgentSlotRecord.agent_id == agent_id,
+                    WorkflowAgentSlotRecord.worker_id == worker_id,
+                )
+            )
+            if existing is not None:
+                existing.heartbeat_at = timestamp
+                existing.expires_at = expires_at
+                return existing.slot_number
+
+            candidates = session.scalars(
+                select(WorkflowAgentSlotRecord)
+                .where(
+                    (WorkflowAgentSlotRecord.worker_id.is_(None))
+                    | (WorkflowAgentSlotRecord.expires_at <= timestamp)
+                )
+                .order_by(WorkflowAgentSlotRecord.slot_number)
+            ).all()
+            for candidate in candidates:
+                claimed = session.execute(
+                    update(WorkflowAgentSlotRecord)
+                    .where(
+                        WorkflowAgentSlotRecord.slot_number == candidate.slot_number,
+                        (WorkflowAgentSlotRecord.worker_id.is_(None))
+                        | (WorkflowAgentSlotRecord.expires_at <= timestamp),
+                    )
+                    .execution_options(synchronize_session=False)
+                    .values(
+                        execution_id=execution_id,
+                        agent_id=agent_id,
+                        worker_id=worker_id,
+                        heartbeat_at=timestamp,
+                        expires_at=expires_at,
+                    )
+                )
+                if claimed.rowcount == 1:
+                    return candidate.slot_number
+            return None
+
+    def renew_agent_slots(
+        self,
+        execution_id: str,
+        worker_id: str,
+        ttl_seconds: float,
+        now: datetime | None = None,
+    ) -> int:
+        timestamp = now or datetime.now(timezone.utc)
+        with self.sessions.begin() as session:
+            result = session.execute(
+                update(WorkflowAgentSlotRecord)
+                .where(
+                    WorkflowAgentSlotRecord.execution_id == execution_id,
+                    WorkflowAgentSlotRecord.worker_id == worker_id,
+                )
+                .values(
+                    heartbeat_at=timestamp,
+                    expires_at=timestamp + timedelta(seconds=ttl_seconds),
+                )
+            )
+            return result.rowcount or 0
+
+    def release_agent_slot(self, slot_number: int, worker_id: str) -> bool:
+        with self.sessions.begin() as session:
+            result = session.execute(
+                update(WorkflowAgentSlotRecord)
+                .where(
+                    WorkflowAgentSlotRecord.slot_number == slot_number,
+                    WorkflowAgentSlotRecord.worker_id == worker_id,
+                )
+                .values(
+                    execution_id=None,
+                    agent_id=None,
+                    worker_id=None,
+                    heartbeat_at=None,
+                    expires_at=None,
+                )
+            )
+            return result.rowcount == 1
+
+    def list_agent_slots(self) -> tuple[dict[str, Any], ...]:
+        with self.sessions() as session:
+            records = session.scalars(
+                select(WorkflowAgentSlotRecord).order_by(
+                    WorkflowAgentSlotRecord.slot_number
+                )
+            ).all()
+            def as_utc(value: datetime | None) -> datetime | None:
+                if value is None:
+                    return None
+                return (
+                    value.replace(tzinfo=timezone.utc)
+                    if value.tzinfo is None
+                    else value.astimezone(timezone.utc)
+                )
+
+            return tuple(
+                {
+                    "slot_number": item.slot_number,
+                    "execution_id": item.execution_id,
+                    "agent_id": item.agent_id,
+                    "worker_id": item.worker_id,
+                    "heartbeat_at": as_utc(item.heartbeat_at),
+                    "expires_at": as_utc(item.expires_at),
+                }
+                for item in records
+            )
 
     def acquire_execution_lease(
         self,
