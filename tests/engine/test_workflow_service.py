@@ -1580,3 +1580,155 @@ async def test_tool_resume_requires_fresh_approval_after_pending_request_is_inte
     invocation = repository.list_tool_invocations(execution_id, "publisher")[0]
     assert invocation["approval_id"] == pending[0].approval_id
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_api_resumes_eligible_tool_workflow_with_owner_scoping(tmp_path):
+    import json
+
+    from httpx import ASGITransport, AsyncClient
+
+    from engine.agents.llm_runner import LLMRunner
+    from engine.persistence import WorkflowRepository
+    from engine.providers.base import ProviderResponse
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+    from services.api.app import create_app
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'api-tool-resume.db'}")
+    task = "Resume through the API."
+    definition = WorkflowDefinition(
+        name="API tool resume",
+        agents=(Agent("researcher", "Researcher", "Use lookup.", tools=("lookup",)),),
+    )
+    execution_id = "api-tool-resume"
+    snapshot = ExecutionSnapshot(
+        execution_id=execution_id,
+        workflow_name=definition.name,
+        status="interrupted",
+        task=task,
+        started_at=datetime.now(timezone.utc),
+        finished_at=None,
+    )
+    repository.save_execution(
+        snapshot,
+        WorkflowExecutionService._definition_data(definition),
+        owner_id="resume-owner",
+    )
+    arguments = {"query": "persistent replay"}
+    initial_message = {
+        "role": "user",
+        "content": (
+            f"Task:\n{task}\n\n"
+            "Previous workflow output:\nNo previous output.\n\n"
+            "All completed agent outputs (JSON):\n{}"
+        ),
+    }
+    repository.append_agent_transcript_message(
+        execution_id, "researcher", 0, 0, initial_message
+    )
+    repository.append_agent_transcript_message(
+        execution_id,
+        "researcher",
+        0,
+        1,
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": "api-lookup-call",
+                "type": "function",
+                "function": {
+                    "name": "lookup",
+                    "arguments": json.dumps(arguments),
+                },
+            }],
+        },
+    )
+    prepared = repository.prepare_tool_invocation(
+        execution_id,
+        "researcher",
+        0,
+        "lookup",
+        arguments_fingerprint(arguments),
+        idempotency_key=invocation_idempotency_key(
+            execution_id, "researcher", 0
+        ),
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+    repository.complete_tool_invocation(
+        prepared["invocation_id"], {"result": "restored"}
+    )
+    repository.append_agent_transcript_message(
+        execution_id,
+        "researcher",
+        0,
+        2,
+        {
+            "role": "tool",
+            "tool_call_id": "api-lookup-call",
+            "content": json.dumps({"result": "restored"}),
+        },
+    )
+
+    handler_calls = []
+
+    class Provider:
+        async def complete(self, *, messages, **kwargs):
+            assert messages[-1]["role"] == "tool"
+            return ProviderResponse(content="API recovery complete.")
+
+    registry = ToolRegistry()
+    registry.register(
+        Tool("lookup", "Look up information.", lambda query: handler_calls.append(query))
+    )
+    permissions = ToolPermissions(frozenset({"lookup"}))
+    runner = LLMRunner(
+        Provider(),
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    service = WorkflowExecutionService(runner, repository)
+    owner_key = "resume-owner-api-key-is-longer-than-thirty-two-characters"
+    other_key = "other-owner-api-key-is-longer-than-thirty-two-characters"
+    app = create_app(
+        service,
+        api_keys={
+            owner_key: {"subject": "resume-owner", "roles": ["user"]},
+            other_key: {"subject": "other-owner", "roles": ["user"]},
+        },
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        denied = await client.post(
+            f"/workflows/runs/{execution_id}/resume",
+            headers={"Authorization": f"Bearer {other_key}"},
+        )
+        assert denied.status_code == 404
+
+        response = await client.post(
+            f"/workflows/runs/{execution_id}/resume",
+            headers={"Authorization": f"Bearer {owner_key}"},
+        )
+        assert response.status_code == 202
+        assert response.json() == {
+            "execution_id": execution_id,
+            "status": "queued",
+        }
+
+    for _ in range(100):
+        current = service.get(execution_id)
+        if current.status in {"completed", "failed", "interrupted"}:
+            break
+        await asyncio.sleep(0)
+
+    current = service.get(execution_id)
+    assert current.status == "completed"
+    assert current.results[0].output == "API recovery complete."
+    assert handler_calls == []
+    repository.engine.dispose()
