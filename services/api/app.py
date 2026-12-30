@@ -125,12 +125,23 @@ def create_app(
         if "admin" not in roles and not (required & roles):
             raise HTTPException(status_code=403, detail="You are not authorized to approve this tool.")
 
+    def require_execution_owner(service: WorkflowExecutionService, execution_id: str, principal: dict[str, Any]) -> dict[str, Any]:
+        record = service.repository.get_execution(execution_id)
+        if record is None or record.get("owner_id") != principal["subject"]:
+            # Do not reveal whether another user's execution ID exists.
+            raise HTTPException(status_code=404, detail="Workflow execution not found.")
+        return record
+
     @application.get("/health", tags=["system"])
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
     @application.post("/workflows/runs", tags=["workflows"], status_code=202)
-    async def start_workflow(request: WorkflowRunRequest) -> dict[str, str]:
+    async def start_workflow(
+        request: WorkflowRunRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, str]:
+        principal = authenticate_api_key(authorization)
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
@@ -162,13 +173,17 @@ def create_app(
                 max_concurrency=request.max_concurrency,
                 timeout_seconds=request.timeout_seconds,
             )
-            execution_id = await service.start(definition, request.task)
+            execution_id = await service.start(definition, request.task, owner_id=principal["subject"])
         except (ValueError, WorkflowValidationError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"execution_id": execution_id, "status": "queued"}
 
     @application.get("/workflows/runs", tags=["workflows"])
-    async def list_workflows(limit: int = 50) -> list[dict[str, Any]]:
+    async def list_workflows(
+        limit: int = 50,
+        authorization: str | None = Header(default=None),
+    ) -> list[dict[str, Any]]:
+        principal = authenticate_api_key(authorization)
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
@@ -188,17 +203,20 @@ def create_app(
                 ],
                 "error": item["error"],
             }
-            for item in service.list_executions(limit)
+            for item in service.list_executions(limit, owner_id=principal["subject"])
         ]
 
     @application.get("/workflows/runs/{execution_id}", tags=["workflows"])
-    async def get_workflow(execution_id: str) -> dict[str, Any]:
+    async def get_workflow(
+        execution_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate_api_key(authorization)
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        require_execution_owner(service, execution_id, principal)
         snapshot = service.get(execution_id)
-        if snapshot is None:
-            raise HTTPException(status_code=404, detail="Workflow execution not found.")
         return {
             "execution_id": snapshot.execution_id,
             "workflow_name": snapshot.workflow_name,
@@ -214,12 +232,15 @@ def create_app(
         }
 
     @application.get("/workflows/runs/{execution_id}/events/history", tags=["workflows"])
-    async def get_workflow_event_history(execution_id: str) -> list[dict[str, Any]]:
+    async def get_workflow_event_history(
+        execution_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> list[dict[str, Any]]:
+        principal = authenticate_api_key(authorization)
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
-        if service.get(execution_id) is None:
-            raise HTTPException(status_code=404, detail="Workflow execution not found.")
+        require_execution_owner(service, execution_id, principal)
         return [
             {
                 "name": event.name,
@@ -232,12 +253,15 @@ def create_app(
         ]
 
     @application.get("/workflows/runs/{execution_id}/events", tags=["workflows"])
-    async def stream_workflow_events(execution_id: str) -> StreamingResponse:
+    async def stream_workflow_events(
+        execution_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> StreamingResponse:
+        principal = authenticate_api_key(authorization)
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
-        if service.get(execution_id) is None:
-            raise HTTPException(status_code=404, detail="Workflow execution not found.")
+        require_execution_owner(service, execution_id, principal)
 
         async def event_stream():
             async for event in service.stream(execution_id):
@@ -262,9 +286,8 @@ def create_app(
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        require_execution_owner(service, execution_id, principal)
         approvals = service.approvals(execution_id)
-        if approvals is None:
-            raise HTTPException(status_code=404, detail="Workflow execution not found.")
         visible = []
         for item in approvals:
             required = set(application.state.tool_approval_roles.get(item.tool_name, ["approver"]))
@@ -302,6 +325,7 @@ def create_app(
                 break
         if target is None:
             raise HTTPException(status_code=404, detail="Pending approval not found or already decided.")
+        require_execution_owner(service, target.execution_id, principal)
         require_tool_approval_role(principal, target.tool_name)
         approval = await service.decide_approval(approval_id, request.approved)
         if approval is None:
@@ -314,12 +338,15 @@ def create_app(
         }
 
     @application.delete("/workflows/runs/{execution_id}", tags=["workflows"])
-    async def cancel_workflow(execution_id: str) -> dict[str, bool]:
+    async def cancel_workflow(
+        execution_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, bool]:
+        principal = authenticate_api_key(authorization)
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
-        if service.get(execution_id) is None:
-            raise HTTPException(status_code=404, detail="Workflow execution not found.")
+        require_execution_owner(service, execution_id, principal)
         return {"cancelled": await service.cancel(execution_id)}
 
     return application
