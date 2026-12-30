@@ -56,7 +56,7 @@ class ToolRegistry:
             or tool.idempotency_retention_seconds is not None
         ):
             raise ValueError(
-                "Idempotency parameters require supports_idempotency=True."
+                "idempotency_key_parameter and retention metadata require supports_idempotency=True."
             )
         self._tools[tool.name] = tool
 
