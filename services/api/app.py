@@ -1,6 +1,7 @@
 import json
 import hmac
 import os
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException
@@ -120,7 +121,30 @@ def create_app(
             or not all(isinstance(role, str) and role for role in principal["roles"])
         ):
             raise ValueError("Each API key must map to a subject and a list of roles.")
+    api_key_validity: dict[str, dict[str, datetime | None]] = {}
+    for token, principal in configured_keys.items():
+        validity: dict[str, datetime | None] = {}
+        for field in ("not_before", "expires_at"):
+            raw_timestamp = principal.get(field)
+            if raw_timestamp is None:
+                validity[field] = None
+                continue
+            if not isinstance(raw_timestamp, str):
+                raise ValueError(f"API key {field} must be an ISO 8601 timestamp string.")
+            try:
+                parsed = datetime.fromisoformat(raw_timestamp.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError(f"API key {field} must be a valid ISO 8601 timestamp.") from exc
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                raise ValueError(f"API key {field} must include a timezone.")
+            validity[field] = parsed.astimezone(timezone.utc)
+        not_before = validity["not_before"]
+        expires_at = validity["expires_at"]
+        if not_before is not None and expires_at is not None and not_before >= expires_at:
+            raise ValueError("API key not_before must be earlier than expires_at.")
+        api_key_validity[token] = validity
     application.state.api_keys = configured_keys
+    application.state.api_key_validity = api_key_validity
 
     configured_tool_roles = tool_approval_roles
     if configured_tool_roles is None:
@@ -150,11 +174,21 @@ def create_app(
             raise HTTPException(status_code=401, detail="A Bearer API key is required.")
         candidate = provided[7:]
         principal = None
+        matched_token = None
         for expected, identity in application.state.api_keys.items():
             if hmac.compare_digest(candidate, expected):
                 principal = identity
-        if principal is None:
+                matched_token = expected
+        if principal is None or matched_token is None:
             raise HTTPException(status_code=401, detail="Invalid API key.")
+        now = datetime.now(timezone.utc)
+        validity = application.state.api_key_validity[matched_token]
+        not_before = validity["not_before"]
+        expires_at = validity["expires_at"]
+        if (not_before is not None and now < not_before) or (
+            expires_at is not None and now >= expires_at
+        ):
+            raise HTTPException(status_code=401, detail="Invalid or inactive API key.")
         return principal
 
     def authenticate_approver(provided: str | None) -> dict[str, Any]:
