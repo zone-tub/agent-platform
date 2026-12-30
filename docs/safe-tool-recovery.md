@@ -2,7 +2,7 @@
 
 ## Status
 
-The durable invocation ledger, explicit idempotency contracts, append-only per-agent transcript persistence, approval-to-invocation identity linkage, transcript replay, crash-boundary tests, and strict resume preflight are implemented. The owner-scoped resume endpoint can recover tool-calling agents only when their transcript and invocation history pass the eligibility checks below. Recovery currently supports one saved transcript attempt per tool agent. Durable worker leases and cross-process approval polling support multiple API processes sharing a database; cancellation and live event streams still require sticky routing to the owning worker.
+The durable invocation ledger, explicit idempotency contracts, append-only per-agent transcript persistence, approval-to-invocation identity linkage, transcript replay, crash-boundary tests, and strict resume preflight are implemented. The owner-scoped resume endpoint can recover tool-calling agents only when their transcript and invocation history pass the eligibility checks below. Recovery currently supports one saved transcript attempt per tool agent. Durable worker leases and cross-process approval polling support multiple API processes sharing a database; cancellation requests and live event streams are coordinated through durable database polling.
 
 ## Problem
 
@@ -92,7 +92,7 @@ Otherwise return a conflict and leave the workflow interrupted for manual reconc
 3. [Transcript persistence complete] Persist per-agent model/tool transcripts. Crash-boundary and replay tests remain required.
 4. [Complete] Link approvals to exact invocation identities and test mismatch rejection. Restart behavior across all approval/invocation states remains part of the recovery test phase.
 5. [Complete] Add owner-scoped tool-calling resume behind strict eligibility checks. Keep non-idempotent or ambiguous calls blocked.
-6. Remaining limits: one transcript attempt per tool agent, no cross-process cancellation or live event-stream pub/sub, and no fencing token for arbitrary external services.
+6. Remaining limits: one transcript attempt per tool agent, no cluster-wide scheduler or fencing token for arbitrary external services.
 
 ## Required failure-injection tests
 

@@ -38,6 +38,7 @@ class _Execution:
     resume_tool_agents: frozenset[str] = frozenset()
     lease_worker_id: str | None = None
     lease_lost: bool = False
+    cancel_requested: bool = False
 
 
 class _ConcurrencyLimitedRunner:
@@ -90,6 +91,7 @@ class WorkflowExecutionService:
         approval_manager: ApprovalManager | None = None,
         lease_ttl_seconds: float = 60.0,
         lease_heartbeat_interval_seconds: float = 10.0,
+        event_poll_interval_seconds: float = 0.1,
     ):
         if isinstance(max_concurrent_agents, bool) or not isinstance(max_concurrent_agents, int) or max_concurrent_agents < 1:
             raise ValueError("max_concurrent_agents must be a positive integer.")
@@ -98,10 +100,13 @@ class WorkflowExecutionService:
             raise ValueError("Execution lease timings must be positive.")
         if lease_heartbeat_interval_seconds >= lease_ttl_seconds:
             raise ValueError("Lease heartbeat interval must be shorter than lease TTL.")
+        if event_poll_interval_seconds <= 0:
+            raise ValueError("event_poll_interval_seconds must be positive.")
         self.repository = repository or WorkflowRepository()
         self.worker_id = str(uuid4())
         self.lease_ttl_seconds = lease_ttl_seconds
         self.lease_heartbeat_interval_seconds = lease_heartbeat_interval_seconds
+        self.event_poll_interval_seconds = event_poll_interval_seconds
         # A new service only interrupts executions whose worker lease is absent or expired.
         self.repository.interrupt_incomplete_executions()
         self.max_concurrent_agents = max_concurrent_agents
@@ -329,6 +334,11 @@ class WorkflowExecutionService:
             except Exception:
                 renewed = False
             if renewed:
+                if self.repository.is_execution_cancel_requested(record.snapshot.execution_id):
+                    record.cancel_requested = True
+                    if record.task_handle is not None and not record.task_handle.done():
+                        record.task_handle.cancel()
+                    return
                 continue
             persisted = self.repository.get_execution(record.snapshot.execution_id)
             lease = self.repository.get_execution_lease(record.snapshot.execution_id)
@@ -369,6 +379,30 @@ class WorkflowExecutionService:
                 finished_at=None,
                 results=record.snapshot.results,
                 error="Worker lease was lost before execution could start.",
+            )
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    record.snapshot.execution_id, record.lease_worker_id
+                )
+            for queue in tuple(record.subscribers):
+                await queue.put(None)
+            return
+        if self.repository.is_execution_cancel_requested(record.snapshot.execution_id):
+            record.cancel_requested = True
+            record.snapshot = ExecutionSnapshot(
+                execution_id=record.snapshot.execution_id,
+                workflow_name=record.snapshot.workflow_name,
+                workflow_version=record.snapshot.workflow_version,
+                status="cancelled",
+                task=task,
+                started_at=record.snapshot.started_at,
+                finished_at=datetime.now(timezone.utc),
+                results=record.snapshot.results,
+                error="Execution cancelled by request.",
+            )
+            self.repository.save_execution(
+                record.snapshot, record.definition_data, record.owner_id,
+                lease_worker_id=record.lease_worker_id,
             )
             if record.lease_worker_id is not None:
                 self.repository.release_execution_lease(
@@ -548,6 +582,24 @@ class WorkflowExecutionService:
                 if definition.timeout_seconds is not None
                 else await execution
             )
+            if self.repository.is_execution_cancel_requested(current.execution_id):
+                record.cancel_requested = True
+                record.snapshot = ExecutionSnapshot(
+                    execution_id=current.execution_id,
+                    workflow_name=current.workflow_name,
+                    workflow_version=current.workflow_version,
+                    status="cancelled",
+                    task=task,
+                    started_at=current.started_at,
+                    finished_at=datetime.now(timezone.utc),
+                    results=tuple(results),
+                    error="Execution cancelled by request.",
+                )
+                self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
+                return
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
@@ -598,7 +650,7 @@ class WorkflowExecutionService:
                 results=current.results,
                 error=(
                     "Worker execution lease was lost; execution stopped to prevent concurrent work."
-                    if record.lease_lost else None
+                    if record.lease_lost else "Execution cancelled by request." if record.cancel_requested else None
                 ),
             )
             if not record.lease_lost:
@@ -699,34 +751,24 @@ class WorkflowExecutionService:
         return self.repository.get_definition_version(name, version, owner_id=owner_id)
 
     def events(self, execution_id: str, after: int = 0) -> tuple[RuntimeEvent, ...] | None:
-        record = self._executions.get(execution_id)
-        if record is not None:
-            return tuple(record.events[after:])
         return self.repository.get_events(execution_id, after)
 
     async def stream(self, execution_id: str):
-        record = self._executions.get(execution_id)
-        if record is None:
-            for event in self.repository.get_events(execution_id) or ():
-                yield event
-            return
-        queue: asyncio.Queue[RuntimeEvent | None] = asyncio.Queue()
-        record.subscribers.add(queue)
-        try:
-            # Snapshot after registering the subscriber. Events published after this
-            # point are queued, so iterating the live list would yield them twice.
-            replay_events = tuple(record.events)
-            for event in replay_events:
-                yield event
-            if record.snapshot.status in {"completed", "failed", "cancelled", "timed_out"}:
+        after = 0
+        terminal_statuses = {"completed", "failed", "cancelled", "timed_out", "interrupted"}
+        while True:
+            batch = self.repository.get_events(execution_id, after)
+            if batch is None:
                 return
-            while True:
-                event = await queue.get()
-                if event is None:
-                    break
-                yield event
-        finally:
-            record.subscribers.discard(queue)
+            if batch:
+                for event in batch:
+                    yield event
+                after += len(batch)
+                continue
+            snapshot = self.get(execution_id)
+            if snapshot is None or snapshot.status in terminal_statuses:
+                return
+            await asyncio.sleep(self.event_poll_interval_seconds)
 
     def get_approval(self, approval_id: str) -> ApprovalRequest | None:
         return self.approval_manager.get(approval_id)
@@ -792,11 +834,12 @@ class WorkflowExecutionService:
         return self.repository.list_executions(limit, owner_id=owner_id)
 
     async def cancel(self, execution_id: str) -> bool:
+        if not self.repository.request_execution_cancel(execution_id):
+            return False
         record = self._executions.get(execution_id)
-        if record is None or record.task_handle is None:
-            return False
-        if record.task_handle.done():
-            return False
+        if record is None or record.task_handle is None or record.task_handle.done():
+            # The owning process observes the durable request in its heartbeat loop.
+            return True
         if (
             record.lease_worker_id is None
             or not self.repository.renew_execution_lease(
@@ -804,6 +847,7 @@ class WorkflowExecutionService:
             )
         ):
             record.lease_lost = True
+        record.cancel_requested = True
         record.task_handle.cancel()
         await asyncio.gather(record.task_handle, return_exceptions=True)
         if record.snapshot.status in {"queued", "running", "waiting_for_approval"}:
@@ -817,7 +861,10 @@ class WorkflowExecutionService:
                 started_at=active.started_at,
                 finished_at=None if record.lease_lost else datetime.now(timezone.utc),
                 results=active.results,
-                error="Worker lease was lost during cancellation." if record.lease_lost else None,
+                error=(
+                    "Worker lease was lost during cancellation."
+                    if record.lease_lost else "Execution cancelled by request."
+                ),
             )
             if not record.lease_lost:
                 self.repository.save_execution(

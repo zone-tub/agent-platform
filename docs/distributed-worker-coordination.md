@@ -2,7 +2,7 @@
 
 ## Current status
 
-The database schema and repository primitives for execution leases are implemented in migration `0016_workflow_execution_leases`. The workflow service now acquires a lease before starting or resuming a run, renews it while active (including approval waits), and releases it on terminal completion. Startup recovery interrupts only executions whose lease is missing or expired. Tool starts, retries, checkpoints, events, and workflow state writes are checked against the owning lease. Approval decisions are persisted atomically and polled by the owning worker, so another API process can decide an approval without accessing the worker's in-memory future.
+The database schema and repository primitives for execution leases are implemented in migration `0016_workflow_execution_leases`. The workflow service now acquires a lease before starting or resuming a run, renews it while active (including approval waits), and releases it on terminal completion. Startup recovery interrupts only executions whose lease is missing or expired. Tool starts, retries, checkpoints, events, and workflow state writes are checked against the owning lease. Approval decisions are persisted atomically and polled by the owning worker, so another API process can decide an approval without accessing the worker's in-memory future. Cancellation requests are persisted and observed by the owning worker's heartbeat. Event streams poll the durable event log, so subscribers on another API process receive live updates.
 
 ## Intended ownership model
 
@@ -23,10 +23,10 @@ A worker acquires the lease before scheduling execution and renews it periodical
 4. [Complete] On startup, interrupt only queued/running/waiting executions whose lease is absent or expired.
 5. [Complete] Release leases on terminal completion, failure, or cancellation.
 6. [Complete] Make approval decisions durable and pollable across processes.
-7. Keep cancellation and live event-stream delivery on sticky routing until cross-process cancellation and pub/sub are implemented.
+7. [Complete] Persist cancellation requests and poll the durable event log for cross-process event streaming.
 
 ## Safety limits
 
 A lease is coordination, not an exactly-once guarantee. Tool invocation records and idempotency contracts remain the protection against uncertain external side effects. A worker that loses ownership must stop before starting additional side effects. The current lease primitives do not provide a fencing token to arbitrary external services.
 
-Multiple API processes can now share execution ownership and approval decisions. Route cancellation requests and live SSE subscriptions to the process that owns the execution. Per-process concurrency caps are not cluster-wide. The lease is not a fencing token accepted by arbitrary external services, so tool idempotency and invocation-ledger safeguards remain necessary.
+Multiple API processes can share execution ownership, approval decisions, cancellation requests, and event streams through database-backed coordination. Per-process concurrency caps are not cluster-wide. The lease is not a fencing token accepted by arbitrary external services, so tool idempotency and invocation-ledger safeguards remain necessary.
