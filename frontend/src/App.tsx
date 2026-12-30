@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { addEdge, Background, BackgroundVariant, Controls, MiniMap, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow, type Connection, type NodeProps } from "@xyflow/react";
+import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
+import { addEdge, Background, BackgroundVariant, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow, type Connection, type NodeProps } from "@xyflow/react";
 import { Activity, Bot, Boxes, Braces, Check, ChevronDown, CircleHelp, Command, Copy, Cpu, Download, GitBranch, Grip, Layers3, LockKeyhole, MoreHorizontal, PanelLeftClose, PanelRightClose, Play, Search, Settings2, ShieldCheck, Sparkles, Workflow, Zap, Save } from "lucide-react";
 import type { NodeKind, WorkflowNode, WorkflowNodeData } from "./types";
 
@@ -24,7 +24,7 @@ const initialEdges = [
 
 function WorkflowCard({data,selected}:NodeProps<WorkflowNode>){
  const meta=palette.find(p=>p.kind===data.kind)??palette[1]; const Icon=meta.icon;
- return <div className={"workflow-node "+meta.tone+(selected?" selected":"")}>
+ return <div className={"workflow-node "+meta.tone+(selected?" selected":"")}>\n  <Handle type="target" position={Position.Left}/><Handle type="source" position={Position.Right}/>
   <div className="node-topline"><span className={"node-icon "+meta.tone}><Icon size={15}/></span><span className="node-type">{meta.title}</span><MoreHorizontal size={15} className="node-menu"/></div>
   <div className="node-title">{data.title}</div><div className="node-description">{data.description}</div>
   {data.kind==="agent"&&<div className="node-model"><Sparkles size={11}/>{data.model||"Choose model"}</div>}
@@ -49,7 +49,7 @@ function Studio(){
  const notify=(message:string)=>{setToast(message);window.setTimeout(()=>setToast(""),2500);};
  const connect=useCallback((connection:Connection)=>setEdges(current=>addEdge({...connection,animated:true,style:{stroke:"#8277ef",strokeWidth:1.8}},current)),[setEdges]);
  const addNode=(kind:NodeKind,position?:{x:number;y:number})=>{const item=palette.find(p=>p.kind===kind)!;const id=kind+"-"+Date.now();const node:WorkflowNode={id,type:"workflow",position:position??{x:320+Math.random()*120,y:220+Math.random()*100},data:{kind,title:kind==="agent"?"New agent":item.title,description:item.description,model:"gpt-4o",prompt:""}};setNodes(current=>[...current,node]);setSelectedId(id);};
- const dragStart=(event:React.DragEvent,kind:NodeKind)=>{event.dataTransfer.setData("application/agent-node",kind);event.dataTransfer.effectAllowed="move";};
+ const dragStart=(event:DragEvent,kind:NodeKind)=>{event.dataTransfer.setData("application/agent-node",kind);event.dataTransfer.effectAllowed="move";};
  const drop=(event:React.DragEvent)=>{event.preventDefault();const kind=event.dataTransfer.getData("application/agent-node") as NodeKind;if(palette.some(p=>p.kind===kind))addNode(kind,screenToFlowPosition({x:event.clientX,y:event.clientY}));};
  const update=(patch:Partial<WorkflowNodeData>)=>{if(selectedId)setNodes(current=>current.map(n=>n.id===selectedId?{...n,data:{...n.data,...patch}}:n));};
  const save=()=>{localStorage.setItem("agent-platform-workflow",JSON.stringify({name,nodes,edges}));setSaved(true);notify("Workflow draft saved on this device");};
