@@ -235,3 +235,35 @@ async def test_pending_approval_is_marked_interrupted_after_manager_restart(tmp_
     with pytest.raises(asyncio.CancelledError):
         await waiting
     repository.engine.dispose()
+
+
+
+@pytest.mark.asyncio
+async def test_service_restart_marks_inflight_workflow_interrupted(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'interrupted-run.db'}")
+    entered = asyncio.Event()
+
+    class WaitingRunner:
+        async def run(self, agent, context):
+            entered.set()
+            await asyncio.Event().wait()
+
+    first_service = WorkflowExecutionService(WaitingRunner(), repository)
+    execution_id = await first_service.start(
+        WorkflowDefinition("Restart recovery", (Agent("worker", "Worker", "Wait"),)),
+        "Wait for restart",
+    )
+    await entered.wait()
+    assert first_service.get(execution_id).status == "running"
+
+    # Constructing a new service simulates a process restart: the old asyncio
+    # task cannot be resumed, so its durable snapshot must not remain active.
+    restarted_service = WorkflowExecutionService(WaitingRunner(), repository)
+    recovered = restarted_service.get(execution_id)
+    assert recovered is not None
+    assert recovered.status == "interrupted"
+    assert recovered.finished_at is not None
+    assert recovered.error == "Execution interrupted by service restart."
+
+    await first_service.cancel(execution_id)
+    repository.engine.dispose()
