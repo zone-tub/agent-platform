@@ -556,7 +556,7 @@ class WorkflowExecutionService:
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
-                workflow_version=current.workflow_name,
+                workflow_version=current.workflow_version,
                 status="interrupted",
                 task=task,
                 started_at=current.started_at,
