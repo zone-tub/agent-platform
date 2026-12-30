@@ -45,6 +45,19 @@ class GraphExecutor(SequentialExecutor):
                     state["agent_outputs"] = dict(outputs)
                     state["previous_output"] = next(reversed(outputs.values()), None)
                     context = AgentContext(task=task, state=state)
+                    skipped_dependencies = [
+                        dependency for dependency in agent.depends_on
+                        if dependency not in outputs
+                    ]
+                    if skipped_dependencies:
+                        await self._emit(
+                            "agent.skipped",
+                            workflow_id,
+                            agent.id,
+                            reason="dependency_skipped",
+                            skipped_dependencies=skipped_dependencies,
+                        )
+                        return agent.id, None
                     if not self._condition_matches(agent, context):
                         await self._emit(
                             "agent.skipped",
