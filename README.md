@@ -202,3 +202,37 @@ For example, a writer can depend on two independent agents:
 ```
 
 Graph dependencies may reference agents declared later in the request. Unknown dependencies, self-dependencies, duplicate dependencies, and cycles are rejected before execution. Graph-mode agents receive the outputs of completed dependencies in `context.state["agent_outputs"]`. Conditions are also supported in graph mode when their source agent is listed in `depends_on`.
+
+
+## Workflow execution limits
+
+Workflow definitions support two runtime safety controls:
+
+- `max_concurrency` limits how many agents from one workflow can actively call the runner at once. It defaults to `10` and must be a positive integer.
+- `timeout_seconds` sets an optional wall-clock deadline for the complete workflow. When the deadline expires, active agent tasks are cancelled, the execution is persisted with status `timed_out`, and a `workflow.timed_out` event is emitted.
+
+Example workflow request:
+
+```json
+{
+  "name": "Bounded research",
+  "task": "Research and summarize the topic",
+  "mode": "parallel",
+  "max_concurrency": 2,
+  "timeout_seconds": 120,
+  "agents": [
+    {
+      "id": "research-a",
+      "name": "Research A",
+      "instructions": "Research one angle."
+    },
+    {
+      "id": "research-b",
+      "name": "Research B",
+      "instructions": "Research another angle."
+    }
+  ]
+}
+```
+
+The concurrency limit applies within each workflow execution. It is not a global server-wide limit across multiple workflow runs or API worker processes.
