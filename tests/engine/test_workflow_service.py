@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from engine.agents.base import Agent, AgentContext, AgentResult
+from engine.agents.base import Agent, AgentCondition, AgentContext, AgentResult
 from engine.execution.errors import WorkflowValidationError
 from engine.workflows import WorkflowDefinition, WorkflowExecutionService
 
@@ -275,3 +275,89 @@ async def test_api_rejects_non_positive_agent_timeout():
 
     assert response.status_code == 422
 
+
+
+
+def test_workflow_rejects_condition_referencing_later_agent():
+    with pytest.raises(WorkflowValidationError, match="earlier agent"):
+        WorkflowDefinition(
+            name="Invalid conditional workflow",
+            agents=(
+                Agent(
+                    "writer",
+                    "Writer",
+                    "Write",
+                    condition=AgentCondition("reviewer", "approved", True),
+                ),
+                Agent("reviewer", "Reviewer", "Review"),
+            ),
+        )
+
+
+def test_workflow_rejects_conditions_in_parallel_mode():
+    with pytest.raises(WorkflowValidationError, match="sequential"):
+        WorkflowDefinition(
+            name="Parallel conditional workflow",
+            mode="parallel",
+            agents=(
+                Agent("reviewer", "Reviewer", "Review"),
+                Agent(
+                    "writer",
+                    "Writer",
+                    "Write",
+                    condition=AgentCondition("reviewer", "approved", True),
+                ),
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_api_accepts_and_executes_agent_conditions():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    class ConditionalRunner:
+        async def run(self, agent, context):
+            if agent.id == "reviewer":
+                return AgentResult(agent.id, {"approved": True})
+            return AgentResult(agent.id, "Approved report")
+
+    service = WorkflowExecutionService(ConditionalRunner())
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(service)),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/workflows/runs",
+            json={
+                "name": "Conditional API workflow",
+                "task": "Review then write",
+                "agents": [
+                    {"id": "reviewer", "name": "Reviewer", "instructions": "Review"},
+                    {
+                        "id": "writer",
+                        "name": "Writer",
+                        "instructions": "Write",
+                        "condition": {
+                            "source_agent_id": "reviewer",
+                            "field_path": "approved",
+                            "equals": True,
+                        },
+                    },
+                ],
+            },
+        )
+        assert response.status_code == 202
+        execution_id = response.json()["execution_id"]
+
+        for _ in range(50):
+            status_response = await client.get(f"/workflows/runs/{execution_id}")
+            if status_response.json()["status"] in {"completed", "failed"}:
+                break
+            await asyncio.sleep(0)
+
+    assert status_response.json()["status"] == "completed"
+    assert [item["agent_id"] for item in status_response.json()["results"]] == [
+        "reviewer",
+        "writer",
+    ]
