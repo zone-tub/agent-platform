@@ -66,11 +66,12 @@ Run the tests:
 pytest
 ```
 
-The model provider currently supports OpenAI-compatible chat completion APIs. This includes hosted providers and local servers that expose the same API shape. Sequential workflows pass each result to the next agent. Parallel workflows start agents with the same initial workflow state and collect their results in the configured order. Tools can be registered with the runtime, restricted through an allowlist, and marked for approval before execution.
+The model provider currently supports OpenAI-compatible chat completion APIs. This includes hosted providers and local servers that expose the same API shape. Sequential workflows pass each result to the next agent and can conditionally skip agents based on structured fields in earlier agent outputs. Parallel workflows start agents with the same initial workflow state and collect their results in the configured order. Tools can be registered with the runtime, restricted through an allowlist, and marked for approval before execution.
 
 ## Current engine capabilities
 
 - Sequential and parallel agent execution
+- Conditional sequential agents with nested output-field comparisons and skip events
 - OpenAI-compatible model provider abstraction
 - LLM tool-calling loop with structured function schemas
 - Per-agent tool allowlists and global tool permissions
@@ -146,3 +147,25 @@ The repository retains SQLAlchemy `create_all` as a development bootstrap for ba
 ## License
 
 MIT
+
+
+## Conditional agent execution
+
+Sequential agents can declare a condition that checks a field in an earlier agent's structured output. The dependent agent runs only when the field equals the configured value; otherwise the runtime emits an `agent.skipped` event and continues the workflow.
+
+Example request fragment:
+
+```json
+{
+  "id": "writer",
+  "name": "Writer",
+  "instructions": "Write the approved report.",
+  "condition": {
+    "source_agent_id": "reviewer",
+    "field_path": "review.approved",
+    "equals": true
+  }
+}
+```
+
+The condition above reads `reviewer`'s output at `review.approved`. Conditions must reference an earlier agent and are currently supported only in sequential workflows. A missing field is treated as a non-match, so the conditional agent is skipped.
