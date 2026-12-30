@@ -107,7 +107,7 @@ async def test_api_starts_and_reports_workflow_execution():
 
     service = WorkflowExecutionService(RecordingRunner())
     app = create_app(service, api_keys=TEST_API_KEYS)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers={"Authorization": f"Bearer {TEST_API_KEY}"}) as client:
         response = await client.post(
             "/workflows/runs",
             json={
@@ -148,6 +148,7 @@ async def test_api_returns_503_without_configured_runtime():
     async with AsyncClient(
         transport=ASGITransport(app=create_app()),
         base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
         headers={"Authorization": f"Bearer {TEST_API_KEY}"},
     ) as client:
         response = await client.post(
@@ -217,8 +218,9 @@ async def test_api_applies_agent_retry_settings_and_exposes_retry_events():
     runner = FlakyRunner()
     service = WorkflowExecutionService(runner)
     async with AsyncClient(
-        transport=ASGITransport(app=create_app(service)),
+        transport=ASGITransport(app=create_app(service, api_keys=TEST_API_KEYS)),
         base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
     ) as client:
         response = await client.post(
             "/workflows/runs",
@@ -262,6 +264,7 @@ async def test_api_rejects_non_positive_agent_timeout():
     async with AsyncClient(
         transport=ASGITransport(app=create_app(WorkflowExecutionService(RecordingRunner()), api_keys=TEST_API_KEYS)),
         base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
     ) as client:
         response = await client.post(
             "/workflows/runs",
@@ -328,8 +331,9 @@ async def test_api_accepts_and_executes_agent_conditions():
 
     service = WorkflowExecutionService(ConditionalRunner())
     async with AsyncClient(
-        transport=ASGITransport(app=create_app(service)),
+        transport=ASGITransport(app=create_app(service, api_keys=TEST_API_KEYS)),
         base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
     ) as client:
         response = await client.post(
             "/workflows/runs",
@@ -402,8 +406,9 @@ async def test_api_accepts_graph_workflow_dependencies():
 
     service = WorkflowExecutionService(GraphRunner())
     async with AsyncClient(
-        transport=ASGITransport(app=create_app(service)),
+        transport=ASGITransport(app=create_app(service, api_keys=TEST_API_KEYS)),
         base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
     ) as client:
         response = await client.post(
             "/workflows/runs",
@@ -454,8 +459,9 @@ async def test_api_returns_422_for_invalid_workflow_dependencies():
     from services.api.app import create_app
 
     async with AsyncClient(
-        transport=ASGITransport(app=create_app(WorkflowExecutionService(RecordingRunner()))),
+        transport=ASGITransport(app=create_app(WorkflowExecutionService(RecordingRunner()), api_keys=TEST_API_KEYS)),
         base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
     ) as client:
         response = await client.post(
             "/workflows/runs",
@@ -573,8 +579,9 @@ async def test_api_accepts_workflow_execution_limits():
 
     service = WorkflowExecutionService(RecordingRunner())
     async with AsyncClient(
-        transport=ASGITransport(app=create_app(service)),
+        transport=ASGITransport(app=create_app(service, api_keys=TEST_API_KEYS)),
         base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
     ) as client:
         response = await client.post(
             "/workflows/runs",
@@ -614,8 +621,9 @@ async def test_api_returns_persisted_workflow_event_history():
 
     service = WorkflowExecutionService(RecordingRunner())
     async with AsyncClient(
-        transport=ASGITransport(app=create_app(service)),
+        transport=ASGITransport(app=create_app(service, api_keys=TEST_API_KEYS)),
         base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
     ) as client:
         started = await client.post(
             "/workflows/runs",
@@ -753,6 +761,7 @@ async def test_workflow_api_requires_authentication_and_enforces_owner_isolation
     async with AsyncClient(
         transport=ASGITransport(app=create_app(service, api_keys=keys)),
         base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
     ) as client:
         no_auth = await client.post(
             "/workflows/runs",
