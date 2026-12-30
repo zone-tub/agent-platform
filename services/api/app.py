@@ -264,6 +264,11 @@ def create_app(
     async def list_api_keys(authorization: str | None = Header(default=None)) -> list[dict[str, Any]]:
         principal = authenticate_api_key(authorization)
         require_api_key_admin(principal)
+        records = (
+            application.state.api_key_repository.list_api_keys()
+            if application.state.api_key_repository is not None
+            else list(application.state.api_key_records.values())
+        )
         return [
             {
                 "key_id": record["key_id"],
@@ -274,7 +279,7 @@ def create_app(
                 "revoked": record["revoked"],
                 "managed": record["managed"],
             }
-            for record in application.state.api_key_records.values()
+            for record in records
         ]
 
     @application.post("/admin/api-keys", tags=["admin"], status_code=201)
@@ -328,9 +333,11 @@ def create_app(
     ) -> dict[str, Any]:
         principal = authenticate_api_key(authorization)
         require_api_key_admin(principal)
-        record = application.state.api_key_records.get(key_id)
+        repository = application.state.api_key_repository
+        record = repository.get_api_key(key_id) if repository is not None else application.state.api_key_records.get(key_id)
         if record is None:
             raise HTTPException(status_code=404, detail="API key not found.")
+        application.state.api_key_records[key_id] = record
         changes = request.model_dump(exclude_unset=True)
         if not changes:
             raise HTTPException(status_code=422, detail="At least one API-key field must be supplied.")
@@ -410,9 +417,11 @@ def create_app(
     ) -> dict[str, Any]:
         principal = authenticate_api_key(authorization)
         require_api_key_admin(principal)
-        record = application.state.api_key_records.get(key_id)
+        repository = application.state.api_key_repository
+        record = repository.get_api_key(key_id) if repository is not None else application.state.api_key_records.get(key_id)
         if record is None:
             raise HTTPException(status_code=404, detail="API key not found.")
+        application.state.api_key_records[key_id] = record
         record["revoked"] = True
         if application.state.api_key_repository is not None:
             application.state.api_key_repository.revoke_api_key(key_id)
