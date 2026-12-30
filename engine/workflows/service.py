@@ -729,12 +729,26 @@ class WorkflowExecutionService:
     async def decide_approval(
         self, approval_id: str, approved: bool, *, decided_by: str | None = None
     ) -> ApprovalRequest | None:
+        pending = self.approval_manager.get(approval_id)
+        if pending is None:
+            return None
+        snapshot = self.get(pending.execution_id)
+        lease = self.repository.get_execution_lease(pending.execution_id)
+        if (
+            snapshot is None
+            or snapshot.status not in {"queued", "running", "waiting_for_approval"}
+            or lease is None
+            or lease["expires_at"] <= datetime.now(timezone.utc)
+        ):
+            return None
+        record = self._executions.get(pending.execution_id)
+        if record is not None and lease["worker_id"] != record.lease_worker_id:
+            return None
         request = self.approval_manager.decide(
             approval_id, approved, decided_by=decided_by
         )
         if request is None:
             return None
-        record = self._executions.get(request.execution_id)
         if record is not None:
             await self._publish(
                 record,
