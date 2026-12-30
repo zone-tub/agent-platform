@@ -75,6 +75,9 @@ class LLMRunner:
 
         schemas = [self._tool_schema(tool) for tool in available]
         usage_totals: dict[str, int] = {}
+        # Reset for each agent attempt so a retry reuses the same durable call
+        # positions. A changed tool or argument at a position is rejected by the ledger.
+        call_index = 0
         for _ in range(self.max_tool_rounds + 1):
             response = await self.provider.complete(
                 model=model,
@@ -111,11 +114,6 @@ class LLMRunner:
                     raise PermissionError(
                         f"Agent {agent.id!r} requested unavailable tool {call.name!r}."
                     )
-                invocation_indices = context.state.setdefault(
-                    "_tool_invocation_indices", {}
-                )
-                call_index = invocation_indices.get(agent.id, 0)
-                invocation_indices[agent.id] = call_index + 1
                 result = await self.tool_executor.execute(
                     agent_id=agent.id,
                     call=ToolCall(tool_name=call.name, arguments=call.arguments),
@@ -126,6 +124,7 @@ class LLMRunner:
                     execution_id=context.state.get("execution_id"),
                     call_index=call_index,
                 )
+                call_index += 1
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call.id,
