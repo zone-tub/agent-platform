@@ -426,3 +426,48 @@ async def test_approved_tool_invocation_is_linked_to_exact_approval_identity(tmp
             approval_id=approval.approval_id,
         )
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_changed_tool_contract_version_blocks_invocation_replay(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'tool-contract-version.db'}")
+    calls = []
+    permissions = ToolPermissions(frozenset({"perform"}))
+
+    first_registry = ToolRegistry()
+    first_registry.register(Tool(
+        "perform",
+        "Perform an operation.",
+        lambda value: calls.append(("v1", value)) or {"version": 1, "value": value},
+        contract_version="1",
+    ))
+    first_executor = ToolExecutor(first_registry, permissions)
+    first = await first_executor.execute(
+        agent_id="worker",
+        call=ToolCall("perform", {"value": "same"}),
+        invocation_repository=repository,
+        execution_id="contract-run",
+        call_index=0,
+    )
+    assert first.output == {"version": 1, "value": "same"}
+
+    second_registry = ToolRegistry()
+    second_registry.register(Tool(
+        "perform",
+        "Perform an operation.",
+        lambda value: calls.append(("v2", value)) or {"version": 2, "value": value},
+        contract_version="2",
+    ))
+    second_executor = ToolExecutor(second_registry, permissions)
+
+    with pytest.raises(ToolInvocationRecoveryError, match="contract differs"):
+        await second_executor.execute(
+            agent_id="worker",
+            call=ToolCall("perform", {"value": "same"}),
+            invocation_repository=repository,
+            execution_id="contract-run",
+            call_index=0,
+        )
+
+    assert calls == [("v1", "same")]
+    repository.engine.dispose()
