@@ -252,10 +252,7 @@ class WorkflowRepository:
         with self.sessions.begin() as session:
             latest = session.scalar(
                 select(WorkflowDefinitionVersionRecord.version)
-                .where(
-                    WorkflowDefinitionVersionRecord.name == name,
-                    WorkflowDefinitionVersionRecord.owner_id == owner_id,
-                )
+                .where(WorkflowDefinitionVersionRecord.name == name)
                 .order_by(WorkflowDefinitionVersionRecord.version.desc())
                 .limit(1)
             )
@@ -284,7 +281,10 @@ class WorkflowRepository:
         with self.sessions() as session:
             records = session.scalars(
                 select(WorkflowDefinitionVersionRecord)
-                .where(WorkflowDefinitionVersionRecord.name == name)
+                .where(
+                    WorkflowDefinitionVersionRecord.name == name,
+                    WorkflowDefinitionVersionRecord.owner_id == owner_id,
+                )
                 .order_by(WorkflowDefinitionVersionRecord.version.desc())
             ).all()
             return [
