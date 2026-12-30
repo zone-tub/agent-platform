@@ -27,6 +27,7 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
             "invocation_id", "execution_id", "agent_id", "call_index", "tool_name",
             "arguments_fingerprint", "status", "idempotency_key", "output_json",
             "error", "created_at", "started_at", "finished_at", "approval_id",
+            "tool_contract_fingerprint",
         }.issubset(invocation_columns)
         invocation_indexes = {item["name"] for item in inspector.get_indexes("workflow_tool_invocations")}
         assert {

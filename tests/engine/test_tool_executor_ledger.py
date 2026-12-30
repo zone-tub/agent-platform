@@ -6,6 +6,7 @@ from engine.tools.executor import (
     ToolInvocationRecoveryError,
     arguments_fingerprint,
     invocation_idempotency_key,
+    tool_contract_fingerprint,
 )
 
 
@@ -58,6 +59,9 @@ async def test_running_invocation_is_blocked_without_replaying_handler(tmp_path)
     prepared = repository.prepare_tool_invocation(
         "execution-1", "worker", 0, "perform",
         arguments_fingerprint({"value": 1}),
+        tool_contract_fingerprint=tool_contract_fingerprint(
+            Tool("perform", "Perform an operation.", lambda value: value)
+        ),
         idempotency_key=invocation_idempotency_key("execution-1", "worker", 0),
     )
     repository.mark_tool_invocation_running(prepared["invocation_id"])
@@ -122,6 +126,9 @@ async def test_prepared_invocation_can_be_safely_started(tmp_path):
     repository.prepare_tool_invocation(
         "execution-1", "worker", 3, "perform",
         arguments_fingerprint(args),
+        tool_contract_fingerprint=tool_contract_fingerprint(
+            Tool("perform", "Perform an operation.", lambda value: value.upper())
+        ),
         idempotency_key=invocation_idempotency_key("execution-1", "worker", 3),
     )
     executor = _executor(lambda value: value.upper())
@@ -151,9 +158,17 @@ async def test_idempotent_tool_retries_running_invocation_with_same_key(tmp_path
     repository = WorkflowRepository(f"sqlite:///{tmp_path / 'idempotent-running.db'}")
     arguments = {"document_id": "doc-9"}
     key = invocation_idempotency_key("execution-1", "publisher", 0)
+    publish_tool = Tool(
+        "publish", "Publish a document.", lambda document_id, request_key: {"published": document_id},
+        supports_idempotency=True,
+        idempotency_key_parameter="request_key",
+        idempotency_retention_seconds=3600,
+    )
     prepared = repository.prepare_tool_invocation(
         "execution-1", "publisher", 0, "publish",
-        arguments_fingerprint(arguments), idempotency_key=key,
+        arguments_fingerprint(arguments),
+        tool_contract_fingerprint=tool_contract_fingerprint(publish_tool),
+        idempotency_key=key,
     )
     repository.mark_tool_invocation_running(prepared["invocation_id"])
     received_keys = []
@@ -191,9 +206,17 @@ async def test_idempotent_tool_retries_failed_invocation_with_same_key(tmp_path)
     repository = WorkflowRepository(f"sqlite:///{tmp_path / 'idempotent-failed.db'}")
     arguments = {"order_id": "order-4"}
     key = invocation_idempotency_key("execution-2", "checkout", 0)
+    charge_tool = Tool(
+        "charge", "Charge an order.", lambda order_id, idempotency_key: {"order": order_id},
+        supports_idempotency=True,
+        idempotency_key_parameter="idempotency_key",
+        idempotency_retention_seconds=3600,
+    )
     prepared = repository.prepare_tool_invocation(
         "execution-2", "checkout", 0, "charge",
-        arguments_fingerprint(arguments), idempotency_key=key,
+        arguments_fingerprint(arguments),
+        tool_contract_fingerprint=tool_contract_fingerprint(charge_tool),
+        idempotency_key=key,
     )
     repository.mark_tool_invocation_running(prepared["invocation_id"])
     repository.fail_tool_invocation(prepared["invocation_id"], "connection lost")
@@ -264,6 +287,14 @@ async def test_idempotent_tool_refuses_retry_after_retention_window(tmp_path):
     prepared = repository.prepare_tool_invocation(
         "execution-expired", "publisher", 0, "publish",
         arguments_fingerprint(arguments),
+        tool_contract_fingerprint=tool_contract_fingerprint(
+            Tool(
+                "publish", "Publish a document.", lambda document_id, request_key: document_id,
+                supports_idempotency=True,
+                idempotency_key_parameter="request_key",
+                idempotency_retention_seconds=60,
+            )
+        ),
         idempotency_key=invocation_idempotency_key(
             "execution-expired", "publisher", 0
         ),
@@ -394,4 +425,75 @@ async def test_approved_tool_invocation_is_linked_to_exact_approval_identity(tmp
             arguments_fingerprint({"document_id": "different"}),
             approval_id=approval.approval_id,
         )
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_changed_tool_contract_version_blocks_invocation_replay(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'tool-contract-version.db'}")
+    calls = []
+    permissions = ToolPermissions(frozenset({"perform"}))
+
+    first_registry = ToolRegistry()
+    first_registry.register(Tool(
+        "perform",
+        "Perform an operation.",
+        lambda value: calls.append(("v1", value)) or {"version": 1, "value": value},
+        contract_version="1",
+    ))
+    first_executor = ToolExecutor(first_registry, permissions)
+    first = await first_executor.execute(
+        agent_id="worker",
+        call=ToolCall("perform", {"value": "same"}),
+        invocation_repository=repository,
+        execution_id="contract-run",
+        call_index=0,
+    )
+    assert first.output == {"version": 1, "value": "same"}
+
+    second_registry = ToolRegistry()
+    second_registry.register(Tool(
+        "perform",
+        "Perform an operation.",
+        lambda value: calls.append(("v2", value)) or {"version": 2, "value": value},
+        contract_version="2",
+    ))
+    second_executor = ToolExecutor(second_registry, permissions)
+
+    with pytest.raises(ToolInvocationRecoveryError, match="contract differs"):
+        await second_executor.execute(
+            agent_id="worker",
+            call=ToolCall("perform", {"value": "same"}),
+            invocation_repository=repository,
+            execution_id="contract-run",
+            call_index=0,
+        )
+
+    assert calls == [("v1", "same")]
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_legacy_uncertain_invocation_without_contract_fingerprint_is_blocked(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'legacy-contract.db'}")
+    prepared = repository.prepare_tool_invocation(
+        "legacy-run", "worker", 0, "perform", arguments_fingerprint({"value": 1})
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+    called = False
+
+    def handler(value):
+        nonlocal called
+        called = True
+        return value
+
+    with pytest.raises(ToolInvocationRecoveryError, match="Legacy tool invocation"):
+        await _executor(handler).execute(
+            agent_id="worker",
+            call=ToolCall("perform", {"value": 1}),
+            invocation_repository=repository,
+            execution_id="legacy-run",
+            call_index=0,
+        )
+    assert called is False
     repository.engine.dispose()

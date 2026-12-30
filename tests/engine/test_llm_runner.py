@@ -326,7 +326,7 @@ async def test_llm_runner_replays_saved_tool_call_without_repeating_succeeded_si
     from engine.persistence import WorkflowRepository
     from engine.providers.base import ProviderResponse
     from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
-    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key, tool_contract_fingerprint, tool_contract_fingerprint
 
     repository = WorkflowRepository(f"sqlite:///{tmp_path / 'transcript-replay.db'}")
     execution_id = "replay-execution"
@@ -805,7 +805,7 @@ async def test_llm_runner_accepts_saved_tool_result_only_when_ledger_matches(tmp
     from engine.persistence import WorkflowRepository
     from engine.providers.base import ProviderResponse
     from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
-    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key, tool_contract_fingerprint
 
     repository = WorkflowRepository(f"sqlite:///{tmp_path / 'verified-tool-result.db'}")
     execution_id = "verified-result"
@@ -879,19 +879,21 @@ def test_tool_resume_preflight_rejects_uncertain_non_idempotent_invocation(tmp_p
     from engine.agents.llm_runner import ToolTranscriptRecoveryError
     from engine.persistence import WorkflowRepository
     from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
-    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key, tool_contract_fingerprint
 
     repository = WorkflowRepository(f"sqlite:///{tmp_path / 'preflight-non-idempotent.db'}")
     _saved_tool_call_transcript(
         repository, "preflight-non-idempotent", "worker", "Perform safely.",
         "perform", {"value": "unknown"},
     )
+    perform_tool = Tool("perform", "Perform work.", lambda value: value)
     prepared = repository.prepare_tool_invocation(
         "preflight-non-idempotent",
         "worker",
         0,
         "perform",
         arguments_fingerprint({"value": "unknown"}),
+        tool_contract_fingerprint=tool_contract_fingerprint(perform_tool),
         idempotency_key=invocation_idempotency_key(
             "preflight-non-idempotent", "worker", 0
         ),
@@ -903,7 +905,7 @@ def test_tool_resume_preflight_rejects_uncertain_non_idempotent_invocation(tmp_p
             raise AssertionError("Preflight must not call the model.")
 
     registry = ToolRegistry()
-    registry.register(Tool("perform", "Perform work.", lambda value: value))
+    registry.register(perform_tool)
     permissions = ToolPermissions(frozenset({"perform"}))
     runner = LLMRunner(
         Provider(), "test-model", tool_registry=registry,
@@ -922,7 +924,7 @@ def test_tool_resume_preflight_rejects_uncertain_non_idempotent_invocation(tmp_p
 def test_tool_resume_preflight_allows_uncertain_idempotent_invocation_within_ttl(tmp_path):
     from engine.persistence import WorkflowRepository
     from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
-    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key, tool_contract_fingerprint
 
     repository = WorkflowRepository(f"sqlite:///{tmp_path / 'preflight-idempotent.db'}")
     execution_id = "preflight-idempotent"
@@ -931,12 +933,19 @@ def test_tool_resume_preflight_allows_uncertain_idempotent_invocation_within_ttl
         repository, execution_id, "publisher", "Publish safely.",
         "publish", arguments,
     )
+    publish_tool = Tool(
+        "publish", "Publish.", lambda document_id, request_key: document_id,
+        supports_idempotency=True,
+        idempotency_key_parameter="request_key",
+        idempotency_retention_seconds=3600,
+    )
     prepared = repository.prepare_tool_invocation(
         execution_id,
         "publisher",
         0,
         "publish",
         arguments_fingerprint(arguments),
+        tool_contract_fingerprint=tool_contract_fingerprint(publish_tool),
         idempotency_key=invocation_idempotency_key(execution_id, "publisher", 0),
     )
     repository.mark_tool_invocation_running(prepared["invocation_id"])
@@ -946,12 +955,7 @@ def test_tool_resume_preflight_allows_uncertain_idempotent_invocation_within_ttl
             raise AssertionError("Preflight must not call the model.")
 
     registry = ToolRegistry()
-    registry.register(Tool(
-        "publish", "Publish.", lambda document_id, request_key: document_id,
-        supports_idempotency=True,
-        idempotency_key_parameter="request_key",
-        idempotency_retention_seconds=3600,
-    ))
+    registry.register(publish_tool)
     permissions = ToolPermissions(frozenset({"publish"}))
     runner = LLMRunner(
         Provider(), "test-model", tool_registry=registry,

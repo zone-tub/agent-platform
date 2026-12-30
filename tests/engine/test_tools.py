@@ -198,3 +198,11 @@ def test_idempotent_tool_registration_accepts_keyword_handler_parameter():
         idempotency_retention_seconds=3600,
     ))
     assert registry.get("publish").supports_idempotency is True
+
+
+def test_tool_contract_version_must_be_non_empty():
+    registry = ToolRegistry()
+    with pytest.raises(ValueError, match="contract_version"):
+        registry.register(
+            Tool("search", "Search.", lambda query: query, contract_version="  ")
+        )

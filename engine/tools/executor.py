@@ -6,7 +6,7 @@ from typing import Any
 
 from engine.tools.permissions import ApprovalHandler, ToolPermissions
 from engine.tools.registry import ToolRegistry
-from engine.tools.types import ToolCall, ToolResult
+from engine.tools.types import Tool, ToolCall, ToolResult
 
 
 class ToolPermissionError(PermissionError):
@@ -25,6 +25,28 @@ def arguments_fingerprint(arguments: dict[str, Any]) -> str:
     """Return a stable SHA-256 fingerprint for JSON-compatible tool arguments."""
     canonical = json.dumps(
         arguments,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def tool_contract_fingerprint(tool: Tool) -> str:
+    """Fingerprint the declared tool contract; bump contract_version for behavior changes."""
+    contract = {
+        "name": tool.name,
+        "description": tool.description,
+        "contract_version": tool.contract_version,
+        "parameters": tool.parameters,
+        "requires_approval": tool.requires_approval,
+        "supports_idempotency": tool.supports_idempotency,
+        "idempotency_key_parameter": tool.idempotency_key_parameter,
+        "idempotency_retention_seconds": tool.idempotency_retention_seconds,
+    }
+    canonical = json.dumps(
+        contract,
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
@@ -65,6 +87,7 @@ class ToolExecutor:
             )
 
         tool = self.registry.get(call.tool_name)
+        contract_fingerprint = tool_contract_fingerprint(tool)
         existing_invocation = None
         approval_id = None
         if invocation_repository is not None:
@@ -83,6 +106,15 @@ class ToolExecutor:
                 ):
                     raise ToolInvocationRecoveryError(
                         "Saved tool invocation does not match the replayed tool name and arguments."
+                    )
+                saved_contract = existing_invocation.get("tool_contract_fingerprint")
+                if saved_contract is None and existing_invocation["status"] != "succeeded":
+                    raise ToolInvocationRecoveryError(
+                        "Legacy tool invocation has no contract fingerprint and cannot be replayed safely."
+                    )
+                if saved_contract is not None and saved_contract != contract_fingerprint:
+                    raise ToolInvocationRecoveryError(
+                        "Registered tool contract differs from the contract used for the saved invocation."
                     )
                 approval_id = existing_invocation.get("approval_id")
                 if tool.requires_approval:
@@ -171,6 +203,7 @@ class ToolExecutor:
                 call_index,
                 call.tool_name,
                 fingerprint,
+                tool_contract_fingerprint=contract_fingerprint,
                 idempotency_key=invocation_idempotency_key(
                     execution_id, agent_id, call_index
                 ),
