@@ -6,6 +6,7 @@ from engine.tools.executor import (
     ToolInvocationRecoveryError,
     arguments_fingerprint,
     invocation_idempotency_key,
+    tool_contract_fingerprint,
 )
 
 
@@ -58,6 +59,9 @@ async def test_running_invocation_is_blocked_without_replaying_handler(tmp_path)
     prepared = repository.prepare_tool_invocation(
         "execution-1", "worker", 0, "perform",
         arguments_fingerprint({"value": 1}),
+        tool_contract_fingerprint=tool_contract_fingerprint(
+            Tool("perform", "Perform an operation.", lambda value: value)
+        ),
         idempotency_key=invocation_idempotency_key("execution-1", "worker", 0),
     )
     repository.mark_tool_invocation_running(prepared["invocation_id"])
@@ -122,6 +126,9 @@ async def test_prepared_invocation_can_be_safely_started(tmp_path):
     repository.prepare_tool_invocation(
         "execution-1", "worker", 3, "perform",
         arguments_fingerprint(args),
+        tool_contract_fingerprint=tool_contract_fingerprint(
+            Tool("perform", "Perform an operation.", lambda value: value.upper())
+        ),
         idempotency_key=invocation_idempotency_key("execution-1", "worker", 3),
     )
     executor = _executor(lambda value: value.upper())
@@ -151,9 +158,17 @@ async def test_idempotent_tool_retries_running_invocation_with_same_key(tmp_path
     repository = WorkflowRepository(f"sqlite:///{tmp_path / 'idempotent-running.db'}")
     arguments = {"document_id": "doc-9"}
     key = invocation_idempotency_key("execution-1", "publisher", 0)
+    publish_tool = Tool(
+        "publish", "Publish a document.", lambda document_id, request_key: {"published": document_id},
+        supports_idempotency=True,
+        idempotency_key_parameter="request_key",
+        idempotency_retention_seconds=3600,
+    )
     prepared = repository.prepare_tool_invocation(
         "execution-1", "publisher", 0, "publish",
-        arguments_fingerprint(arguments), idempotency_key=key,
+        arguments_fingerprint(arguments),
+        tool_contract_fingerprint=tool_contract_fingerprint(publish_tool),
+        idempotency_key=key,
     )
     repository.mark_tool_invocation_running(prepared["invocation_id"])
     received_keys = []
@@ -191,9 +206,17 @@ async def test_idempotent_tool_retries_failed_invocation_with_same_key(tmp_path)
     repository = WorkflowRepository(f"sqlite:///{tmp_path / 'idempotent-failed.db'}")
     arguments = {"order_id": "order-4"}
     key = invocation_idempotency_key("execution-2", "checkout", 0)
+    charge_tool = Tool(
+        "charge", "Charge an order.", lambda order_id, idempotency_key: {"order": order_id},
+        supports_idempotency=True,
+        idempotency_key_parameter="idempotency_key",
+        idempotency_retention_seconds=3600,
+    )
     prepared = repository.prepare_tool_invocation(
         "execution-2", "checkout", 0, "charge",
-        arguments_fingerprint(arguments), idempotency_key=key,
+        arguments_fingerprint(arguments),
+        tool_contract_fingerprint=tool_contract_fingerprint(charge_tool),
+        idempotency_key=key,
     )
     repository.mark_tool_invocation_running(prepared["invocation_id"])
     repository.fail_tool_invocation(prepared["invocation_id"], "connection lost")
@@ -264,6 +287,14 @@ async def test_idempotent_tool_refuses_retry_after_retention_window(tmp_path):
     prepared = repository.prepare_tool_invocation(
         "execution-expired", "publisher", 0, "publish",
         arguments_fingerprint(arguments),
+        tool_contract_fingerprint=tool_contract_fingerprint(
+            Tool(
+                "publish", "Publish a document.", lambda document_id, request_key: document_id,
+                supports_idempotency=True,
+                idempotency_key_parameter="request_key",
+                idempotency_retention_seconds=60,
+            )
+        ),
         idempotency_key=invocation_idempotency_key(
             "execution-expired", "publisher", 0
         ),
