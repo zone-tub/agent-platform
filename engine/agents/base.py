@@ -25,6 +25,7 @@ class Agent:
     max_retries: int = 0
     timeout_seconds: float | None = None
     condition: AgentCondition | None = None
+    depends_on: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if isinstance(self.max_retries, bool) or not isinstance(self.max_retries, int) or self.max_retries < 0:
