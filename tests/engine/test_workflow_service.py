@@ -600,3 +600,44 @@ async def test_api_accepts_workflow_execution_limits():
     assert snapshot.status == "completed"
     assert persisted["definition"]["max_concurrency"] == 2
     assert persisted["definition"]["timeout_seconds"] == 3
+
+
+
+@pytest.mark.asyncio
+async def test_api_returns_persisted_workflow_event_history():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    service = WorkflowExecutionService(RecordingRunner())
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(service)),
+        base_url="http://test",
+    ) as client:
+        started = await client.post(
+            "/workflows/runs",
+            json={
+                "name": "Observable workflow",
+                "task": "Check event history",
+                "agents": [
+                    {"id": "worker", "name": "Worker", "instructions": "Complete the task"}
+                ],
+            },
+        )
+        assert started.status_code == 202
+        execution_id = started.json()["execution_id"]
+
+        for _ in range(100):
+            if service.get(execution_id).status == "completed":
+                break
+            await asyncio.sleep(0.01)
+
+        response = await client.get(
+            f"/workflows/runs/{execution_id}/events/history"
+        )
+
+    assert response.status_code == 200
+    events = response.json()
+    completed = next(event for event in events if event["name"] == "agent.completed")
+    assert completed["agent_id"] == "worker"
+    assert completed["data"]["duration_seconds"] >= 0
+    assert any(event["name"] == "workflow.completed" for event in events)
