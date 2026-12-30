@@ -75,7 +75,7 @@ The model provider currently supports OpenAI-compatible chat completion APIs. Th
 - OpenAI-compatible model provider abstraction
 - LLM tool-calling loop with structured function schemas
 - Per-agent tool allowlists and global tool permissions
-- Approval gates for sensitive tools
+- In-process human approval requests that pause workflows until an explicit decision
 - Runtime events and FastAPI health endpoint
 - Workflow execution IDs, status tracking, cancellation, and live event streaming
 - Per-agent execution durations, attempt timing, retry timing, and failure timing in runtime events
@@ -218,6 +218,12 @@ Workflow definitions support two runtime safety controls:
 - `timeout_seconds` sets an optional wall-clock deadline for the complete workflow. When the deadline expires, active agent tasks are cancelled, the execution is persisted with status `timed_out`, and a `workflow.timed_out` event is emitted.
 - `AGENT_PLATFORM_MAX_CONCURRENT_AGENTS` sets a service-wide cap shared by all workflow runs handled by one API process (default: `50`). Each workflow's `max_concurrency` is also enforced, so the effective limit is the lower of the two. In a multi-process deployment, each process has its own cap; use infrastructure-level limits for a cluster-wide ceiling.
 
+## Human approval API
+
+Sensitive tools can pause a workflow while a human reviews the requested tool and arguments. Configure a strong `AGENT_PLATFORM_APPROVAL_TOKEN` before exposing the approval endpoints. The token is sent in the `X-Approval-Token` header; requests are rejected when the token is missing or invalid. A pending request can be inspected with `GET /workflows/runs/{execution_id}/approvals` and decided with `POST /workflows/approvals/{approval_id}/decision` using `{"approved": true}` or `{"approved": false}`. An approved call resumes and executes the tool; a rejected call fails the requesting agent and does not execute the tool.
+
+Approval requests and decisions are currently held in process memory. They are not recoverable after an API process restart, and this API is not a substitute for user identity or role-based authorization. Use a private, trusted network and protect the approval token. Durable approval persistence and authenticated user identities remain future work.
+
 Example workflow request:
 
 ```json
@@ -242,4 +248,4 @@ Example workflow request:
 }
 ```
 
-The concurrency limit applies within each workflow execution. It is not a global server-wide limit across multiple workflow runs or API worker processes.
+The service-wide limit is shared across workflow runs in the same API process. It is not shared across multiple API worker processes.
