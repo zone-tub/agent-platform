@@ -122,7 +122,7 @@ class ToolExecutor:
                 age_seconds = (
                     datetime.now(timezone.utc) - invocation["created_at"]
                 ).total_seconds()
-                if age_seconds > tool.idempotency_retention_seconds:
+                if age_seconds >= tool.idempotency_retention_seconds:
                     raise ToolInvocationRecoveryError(
                         f"Tool invocation {invocation['invocation_id']} is older than the "
                         "registered idempotency retention window and cannot be retried safely."
