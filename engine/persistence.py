@@ -498,7 +498,12 @@ class WorkflowRepository:
             }
 
     def save_agent_checkpoint(
-        self, execution_id: str, result: AgentResult, completed_at: datetime | None = None
+        self,
+        execution_id: str,
+        result: AgentResult,
+        completed_at: datetime | None = None,
+        *,
+        lease_worker_id: str | None = None,
     ) -> None:
         """Persist one successful agent result as a durable workflow checkpoint."""
         timestamp = completed_at or datetime.now(timezone.utc)
@@ -508,6 +513,10 @@ class WorkflowRepository:
             "completed_at": timestamp,
         }
         with self.sessions.begin() as session:
+            if lease_worker_id is not None:
+                self._validate_execution_lease(
+                    session, execution_id, lease_worker_id, timestamp
+                )
             record = session.get(
                 WorkflowAgentCheckpointRecord, (execution_id, result.agent_id)
             )
@@ -1089,8 +1098,14 @@ class WorkflowRepository:
                 "arguments_fingerprint": item.arguments_fingerprint,
             }
 
-    def save_event(self, execution_id: str, event: RuntimeEvent) -> None:
+    def save_event(
+        self, execution_id: str, event: RuntimeEvent, *, lease_worker_id: str | None = None
+    ) -> None:
         with self.sessions.begin() as session:
+            if lease_worker_id is not None:
+                self._validate_execution_lease(
+                    session, execution_id, lease_worker_id, event.timestamp
+                )
             session.add(
                 WorkflowEventRecord(
                     execution_id=execution_id,
