@@ -15,6 +15,7 @@ class ApprovalRequest:
     status: str
     created_at: datetime
     resolved_at: datetime | None = None
+    decided_by: str | None = None
 
 
 @dataclass(slots=True)
@@ -95,6 +96,7 @@ class ApprovalManager:
             status=record["status"],
             created_at=record["created_at"],
             resolved_at=record["resolved_at"],
+            decided_by=record.get("decided_by"),
         )
 
     def list_for_execution(self, execution_id: str) -> tuple[ApprovalRequest, ...]:
@@ -115,7 +117,9 @@ class ApprovalManager:
             for request in self.list_for_execution(execution_id)
         )
 
-    def decide(self, approval_id: str, approved: bool) -> ApprovalRequest | None:
+    def decide(
+        self, approval_id: str, approved: bool, *, decided_by: str | None = None
+    ) -> ApprovalRequest | None:
         pending = self._requests.get(approval_id)
         if pending is None or pending.request.status != "pending":
             return None
@@ -128,6 +132,7 @@ class ApprovalManager:
             status="approved" if approved else "rejected",
             created_at=pending.request.created_at,
             resolved_at=datetime.now(timezone.utc),
+            decided_by=decided_by,
         )
         pending.request = updated
         if self.repository is not None:
