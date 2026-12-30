@@ -38,6 +38,7 @@ class _Execution:
     resume_tool_agents: frozenset[str] = frozenset()
     lease_worker_id: str | None = None
     lease_lost: bool = False
+    cancel_requested: bool = False
 
 
 class _ConcurrencyLimitedRunner:
@@ -90,6 +91,7 @@ class WorkflowExecutionService:
         approval_manager: ApprovalManager | None = None,
         lease_ttl_seconds: float = 60.0,
         lease_heartbeat_interval_seconds: float = 10.0,
+        event_poll_interval_seconds: float = 0.1,
     ):
         if isinstance(max_concurrent_agents, bool) or not isinstance(max_concurrent_agents, int) or max_concurrent_agents < 1:
             raise ValueError("max_concurrent_agents must be a positive integer.")
@@ -98,10 +100,13 @@ class WorkflowExecutionService:
             raise ValueError("Execution lease timings must be positive.")
         if lease_heartbeat_interval_seconds >= lease_ttl_seconds:
             raise ValueError("Lease heartbeat interval must be shorter than lease TTL.")
+        if event_poll_interval_seconds <= 0:
+            raise ValueError("event_poll_interval_seconds must be positive.")
         self.repository = repository or WorkflowRepository()
         self.worker_id = str(uuid4())
         self.lease_ttl_seconds = lease_ttl_seconds
         self.lease_heartbeat_interval_seconds = lease_heartbeat_interval_seconds
+        self.event_poll_interval_seconds = event_poll_interval_seconds
         # A new service only interrupts executions whose worker lease is absent or expired.
         self.repository.interrupt_incomplete_executions()
         self.max_concurrent_agents = max_concurrent_agents
@@ -699,34 +704,24 @@ class WorkflowExecutionService:
         return self.repository.get_definition_version(name, version, owner_id=owner_id)
 
     def events(self, execution_id: str, after: int = 0) -> tuple[RuntimeEvent, ...] | None:
-        record = self._executions.get(execution_id)
-        if record is not None:
-            return tuple(record.events[after:])
         return self.repository.get_events(execution_id, after)
 
     async def stream(self, execution_id: str):
-        record = self._executions.get(execution_id)
-        if record is None:
-            for event in self.repository.get_events(execution_id) or ():
-                yield event
-            return
-        queue: asyncio.Queue[RuntimeEvent | None] = asyncio.Queue()
-        record.subscribers.add(queue)
-        try:
-            # Snapshot after registering the subscriber. Events published after this
-            # point are queued, so iterating the live list would yield them twice.
-            replay_events = tuple(record.events)
-            for event in replay_events:
-                yield event
-            if record.snapshot.status in {"completed", "failed", "cancelled", "timed_out"}:
+        after = 0
+        terminal_statuses = {"completed", "failed", "cancelled", "timed_out", "interrupted"}
+        while True:
+            batch = self.repository.get_events(execution_id, after)
+            if batch is None:
                 return
-            while True:
-                event = await queue.get()
-                if event is None:
-                    break
-                yield event
-        finally:
-            record.subscribers.discard(queue)
+            if batch:
+                for event in batch:
+                    yield event
+                after += len(batch)
+                continue
+            snapshot = self.get(execution_id)
+            if snapshot is None or snapshot.status in terminal_statuses:
+                return
+            await asyncio.sleep(self.event_poll_interval_seconds)
 
     def get_approval(self, approval_id: str) -> ApprovalRequest | None:
         return self.approval_manager.get(approval_id)
