@@ -149,3 +149,45 @@ async def test_graph_executor_skips_condition_when_dependency_output_does_not_ma
 
     assert [result.agent_id for result in results] == ["reviewer"]
     assert any(event.name == "agent.skipped" and event.agent_id == "writer" for event in events)
+
+
+@pytest.mark.asyncio
+async def test_graph_executor_skips_downstream_agents_when_dependency_was_skipped():
+    events = []
+
+    async def collect(event):
+        events.append(event)
+
+    class Runner:
+        async def run(self, agent, context):
+            if agent.id == "reviewer":
+                return AgentResult(agent.id, {"approved": False})
+            raise AssertionError(f"{agent.id} should not execute without its dependency output")
+
+    agents = [
+        Agent("reviewer", "Reviewer", "Review"),
+        Agent(
+            "writer",
+            "Writer",
+            "Write after review",
+            depends_on=("reviewer",),
+            condition=AgentCondition("reviewer", "approved", True),
+        ),
+        Agent(
+            "publisher",
+            "Publisher",
+            "Publish the report",
+            depends_on=("writer",),
+        ),
+    ]
+    results = await GraphExecutor(Runner(), collect).run("Review and publish", agents)
+
+    assert [result.agent_id for result in results] == ["reviewer"]
+    skipped = {
+        event.agent_id: event.data
+        for event in events
+        if event.name == "agent.skipped"
+    }
+    assert skipped["writer"]["reason"] == "condition_not_met"
+    assert skipped["publisher"]["reason"] == "dependency_skipped"
+    assert skipped["publisher"]["skipped_dependencies"] == ["writer"]
