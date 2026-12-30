@@ -391,10 +391,35 @@ class WorkflowExecutionService:
             started_at=current.started_at,
             finished_at=None,
         )
-        self.repository.save_execution(
+        try:
+            self.repository.save_execution(
                 record.snapshot, record.definition_data, record.owner_id,
                 lease_worker_id=record.lease_worker_id,
             )
+        except ValueError as exc:
+            if "worker lease" not in str(exc).lower():
+                raise
+            record.lease_lost = True
+            record.snapshot = ExecutionSnapshot(
+                execution_id=current.execution_id,
+                workflow_name=current.workflow_name,
+                workflow_version=current.workflow_version,
+                status="interrupted",
+                task=task,
+                started_at=current.started_at,
+                finished_at=None,
+                results=current.results,
+                error=str(exc),
+            )
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    current.execution_id, record.lease_worker_id
+                )
+            for queue in tuple(record.subscribers):
+                await queue.put(None)
+            return
 
         async def on_event(event: RuntimeEvent) -> None:
             await self._publish(record, event)
