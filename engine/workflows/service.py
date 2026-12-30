@@ -365,6 +365,7 @@ class WorkflowExecutionService:
                 record.snapshot = ExecutionSnapshot(
                     execution_id=active.execution_id,
                     workflow_name=active.workflow_name,
+                    workflow_version=active.workflow_version,
                     status="running",
                     task=active.task,
                     started_at=active.started_at,
