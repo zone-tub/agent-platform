@@ -2,7 +2,7 @@
 
 ## Status
 
-The durable invocation ledger, explicit idempotency contracts, append-only per-agent transcript persistence, and approval-to-invocation identity linkage are implemented. Transcript replay primitives are implemented behind an explicit runner state flag, but crash-boundary failure injection and strict tool-calling resume reconciliation remain incomplete. This document does not enable tool-calling workflow resume; workflows containing tool-calling agents must continue to be rejected by the resume endpoint.
+The durable invocation ledger, explicit idempotency contracts, append-only per-agent transcript persistence, approval-to-invocation identity linkage, transcript replay, crash-boundary tests, and strict resume preflight are implemented. The owner-scoped resume endpoint can recover tool-calling agents only when their transcript and invocation history pass the eligibility checks below. Recovery currently supports one saved transcript attempt per tool agent and assumes one active API process per database.
 
 ## Problem
 
@@ -70,16 +70,16 @@ Implemented linkage: each approval stores the agent call index and canonical arg
 
 ## Resume eligibility
 
-A tool-calling workflow may be resumed only if all of the following hold:
+A workflow containing tool-calling agents may be resumed only if all of the following hold:
 
 1. The workflow is interrupted and the authenticated owner matches.
-2. The saved workflow definition and registered tools are available and compatible.
-3. The per-agent model/tool transcript is complete through the last issued tool call.
-4. Every prior invocation is either succeeded with a matching fingerprint, or safely retryable under the registered idempotency contract.
-5. Every required approval is valid for that exact invocation; no pending approval is treated as approval.
-6. No invocation has an unresolved mismatch or an uncertain non-idempotent outcome.
+2. The saved workflow definition and every required registered tool are available and permitted by the current runner.
+3. Each unfinished tool agent has either no transcript and no invocation records (the model has not issued a durable call), or exactly one contiguous transcript attempt at attempt index zero. Multiple or non-zero attempts are rejected because invocation positions are not yet attempt-scoped.
+4. Invocation records form a contiguous prefix of the saved tool-call sequence and match each tool name and canonical argument fingerprint. A `succeeded` result can be reused; a `prepared` invocation can be started; a `running` or `failed` invocation is eligible only when its tool opted into idempotency, has a stable key, and remains inside its declared retention window.
+5. Every existing invocation for an approval-required tool has an approved record matching execution, agent, call index, tool name, and argument fingerprint. If an approval was pending when the process stopped, startup marks it interrupted and replay requires a fresh human decision.
+6. Any saved tool-result message matches a succeeded invocation's persisted output. No transcript gap, unpaired tool result, call-order mismatch, or uncertain non-idempotent outcome is present.
 
-Otherwise return a conflict and leave the workflow interrupted for manual reconciliation.
+Otherwise return a conflict and leave the workflow interrupted for manual reconciliation. If a transcript mismatch is discovered during replay, the service also returns the execution to `interrupted` rather than marking it completed.
 
 ## Implementation sequence
 
@@ -87,8 +87,8 @@ Otherwise return a conflict and leave the workflow interrupted for manual reconc
 2. [Complete] Add explicit tool idempotency metadata, stable handler-key delivery, retention-window enforcement, and validation tests.
 3. [Transcript persistence complete] Persist per-agent model/tool transcripts. Crash-boundary and replay tests remain required.
 4. [Complete] Link approvals to exact invocation identities and test mismatch rejection. Restart behavior across all approval/invocation states remains part of the recovery test phase.
-5. Add resume reconciliation behind the strict eligibility checks. Keep non-idempotent or ambiguous calls blocked.
-6. Document operational recovery for calls that cannot be reconciled automatically.
+5. [Complete] Add owner-scoped tool-calling resume behind strict eligibility checks. Keep non-idempotent or ambiguous calls blocked.
+6. Continue expanding recovery to attempt-scoped invocation identity, broader restart/approval cases, and multi-process worker ownership before relaxing the remaining limits.
 
 ## Required failure-injection tests
 
