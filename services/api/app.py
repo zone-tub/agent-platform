@@ -403,9 +403,14 @@ def create_app(
     ) -> list[dict[str, Any]]:
         principal = authenticate_api_key(authorization)
         require_api_key_admin(principal)
-        if key_id not in application.state.api_key_records:
-            raise HTTPException(status_code=404, detail="API key not found.")
         repository = application.state.api_key_repository
+        exists = (
+            repository.get_api_key(key_id) is not None
+            if repository is not None
+            else key_id in application.state.api_key_records
+        )
+        if not exists:
+            raise HTTPException(status_code=404, detail="API key not found.")
         if repository is None:
             return []
         return repository.list_api_key_events(key_id)
