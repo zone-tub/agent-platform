@@ -167,6 +167,7 @@ async def test_idempotent_tool_retries_running_invocation_with_same_key(tmp_path
         "publish", "Publish a document.", publish,
         supports_idempotency=True,
         idempotency_key_parameter="request_key",
+        idempotency_retention_seconds=3600,
     ))
     executor = ToolExecutor(registry, ToolPermissions(frozenset({"publish"})))
 
@@ -207,6 +208,7 @@ async def test_idempotent_tool_retries_failed_invocation_with_same_key(tmp_path)
         "charge", "Charge an order.", charge,
         supports_idempotency=True,
         idempotency_key_parameter="idempotency_key",
+        idempotency_retention_seconds=3600,
     ))
     executor = ToolExecutor(registry, ToolPermissions(frozenset({"charge"})))
 
@@ -232,6 +234,7 @@ async def test_idempotent_tool_requires_persistence_and_reserves_key_argument(tm
         "publish", "Publish.", lambda request_key: "done",
         supports_idempotency=True,
         idempotency_key_parameter="request_key",
+        idempotency_retention_seconds=3600,
     ))
     executor = ToolExecutor(registry, ToolPermissions(frozenset({"publish"})))
 
@@ -250,3 +253,47 @@ async def test_idempotent_tool_requires_persistence_and_reserves_key_argument(tm
             call_index=0,
         )
     assert repository.list_tool_invocations("execution-3", "publisher") == ()
+
+
+@pytest.mark.asyncio
+async def test_idempotent_tool_refuses_retry_after_retention_window(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'expired-idempotency.db'}")
+    arguments = {"document_id": "doc-old"}
+    prepared = repository.prepare_tool_invocation(
+        "execution-expired", "publisher", 0, "publish",
+        arguments_fingerprint(arguments),
+        idempotency_key=invocation_idempotency_key(
+            "execution-expired", "publisher", 0
+        ),
+        created_at=datetime.now(timezone.utc) - timedelta(hours=2),
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+    called = False
+
+    def publish(document_id, request_key):
+        nonlocal called
+        called = True
+        return document_id
+
+    registry = ToolRegistry()
+    registry.register(Tool(
+        "publish", "Publish a document.", publish,
+        supports_idempotency=True,
+        idempotency_key_parameter="request_key",
+        idempotency_retention_seconds=60,
+    ))
+    executor = ToolExecutor(registry, ToolPermissions(frozenset({"publish"})))
+
+    with pytest.raises(ToolInvocationRecoveryError, match="retention window"):
+        await executor.execute(
+            agent_id="publisher",
+            call=ToolCall("publish", arguments),
+            invocation_repository=repository,
+            execution_id="execution-expired",
+            call_index=0,
+        )
+
+    assert called is False
+    assert repository.get_tool_invocation(prepared["invocation_id"])["status"] == "running"
