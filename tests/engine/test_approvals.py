@@ -643,3 +643,75 @@ async def test_runtime_api_keys_survive_app_recreation_and_keep_revocation(tmp_p
         )
     assert rejected.status_code == 401
     database.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_admin_can_update_api_key_and_read_persistent_audit_history(tmp_path):
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    class EmptyRunner:
+        async def run(self, agent, context):
+            return AgentResult(agent.id, "done")
+
+    database_url = f"sqlite:///{tmp_path / 'api-key-audit.db'}"
+    service = WorkflowExecutionService(
+        EmptyRunner(), repository=WorkflowRepository(database_url)
+    )
+    admin_token = "audit-admin-token-with-more-than-32-characters"
+    app = create_app(
+        service,
+        api_keys={admin_token: {"subject": "root-admin", "roles": ["admin"]}},
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    ) as client:
+        created = await client.post(
+            "/admin/api-keys",
+            json={"subject": "service-user", "roles": ["reader"]},
+        )
+        assert created.status_code == 201
+        key_id = created.json()["key_id"]
+
+        updated = await client.patch(
+            f"/admin/api-keys/{key_id}",
+            json={"roles": ["reader", "approver"], "expires_at": "2027-12-31T23:59:59Z"},
+        )
+        assert updated.status_code == 200
+        assert updated.json()["roles"] == ["reader", "approver"]
+
+        events = await client.get(f"/admin/api-keys/{key_id}/events")
+
+    assert events.status_code == 200
+    assert [event["action"] for event in events.json()] == ["created", "updated"]
+    assert all(event["actor_subject"] == "root-admin" for event in events.json())
+    assert events.json()[1]["details"]["after"]["roles"] == ["reader", "approver"]
+
+
+@pytest.mark.asyncio
+async def test_api_key_update_rejects_invalid_expiry_and_empty_patch():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    token = "patch-admin-token-with-more-than-32-characters"
+    app = create_app(api_keys={token: {"subject": "admin", "roles": ["admin"]}})
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
+        created = await client.post(
+            "/admin/api-keys",
+            json={"subject": "target", "roles": ["reader"]},
+        )
+        key_id = created.json()["key_id"]
+        empty = await client.patch(f"/admin/api-keys/{key_id}", json={})
+        invalid = await client.patch(
+            f"/admin/api-keys/{key_id}",
+            json={"expires_at": "not-a-time"},
+        )
+
+    assert empty.status_code == 422
+    assert invalid.status_code == 422
