@@ -126,6 +126,7 @@ def create_app(
     api_keys: dict[str, dict[str, Any]] | None = None,
     tool_approval_roles: dict[str, list[str]] | None = None,
     approval_redacted_fields: set[str] | None = None,
+    auto_resume_interrupted: bool = True,
 ) -> FastAPI:
     application = FastAPI(
         title="Agent Platform API",
@@ -133,6 +134,16 @@ def create_app(
         description="Build and orchestrate collaborative AI agents.",
     )
     application.state.workflow_service = workflow_service
+    application.state.auto_resume_interrupted = auto_resume_interrupted
+
+    @application.on_event("startup")
+    async def recover_interrupted_workflows() -> None:
+        service = application.state.workflow_service
+        if service is None or not application.state.auto_resume_interrupted:
+            return
+        application.state.workflow_recovery_report = (
+            await service.recover_interrupted_executions()
+        )
     configured_keys = api_keys
     if configured_keys is None:
         raw_keys = os.environ.get("AGENT_PLATFORM_API_KEYS", "{}")
