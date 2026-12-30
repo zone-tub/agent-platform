@@ -873,3 +873,62 @@ async def test_workflow_versions_preserve_each_execution_definition(tmp_path):
     assert service.definition_for_execution(first_id)["agents"][0]["instructions"] == "Original instructions"
     assert service.definition_for_execution(second_id)["agents"][0]["instructions"] == "Updated instructions"
     assert [item["version"] for item in repository.list_definition_versions("Versioned pipeline")] == [2, 1]
+
+
+
+@pytest.mark.asyncio
+async def test_workflow_version_api_is_owner_scoped(tmp_path):
+    from httpx import ASGITransport, AsyncClient
+    from engine.persistence import WorkflowRepository
+    from services.api.app import create_app
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'version-api.db'}")
+    service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+    keys = {
+        "version-owner-a-key-is-longer-than-thirty-two-characters": {
+            "subject": "version-owner-a", "roles": ["user"]
+        },
+        "version-owner-b-key-is-longer-than-thirty-two-characters": {
+            "subject": "version-owner-b", "roles": ["user"]
+        },
+    }
+    app = create_app(service, api_keys=keys)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        owner_a = {"Authorization": "Bearer version-owner-a-key-is-longer-than-thirty-two-characters"}
+        owner_b = {"Authorization": "Bearer version-owner-b-key-is-longer-than-thirty-two-characters"}
+
+        for headers, instructions in (
+            (owner_a, "A's private definition"),
+            (owner_b, "B's private definition"),
+        ):
+            response = await client.post(
+                "/workflows/runs",
+                headers=headers,
+                json={
+                    "name": "Shared name",
+                    "task": "Run",
+                    "agents": [{"id": "worker", "name": "Worker", "instructions": instructions}],
+                },
+            )
+            assert response.status_code == 202
+
+        a_versions = await client.get(
+            "/workflows/definitions/Shared%20name/versions", headers=owner_a
+        )
+        b_versions = await client.get(
+            "/workflows/definitions/Shared%20name/versions", headers=owner_b
+        )
+        a_detail = await client.get(
+            "/workflows/definitions/Shared%20name/versions/1", headers=owner_a
+        )
+        b_cannot_read_a = await client.get(
+            "/workflows/definitions/Shared%20name/versions/1", headers=owner_b
+        )
+
+    assert a_versions.status_code == 200
+    assert [item["version"] for item in a_versions.json()] == [1]
+    assert b_versions.status_code == 200
+    assert [item["version"] for item in b_versions.json()] == [2]
+    assert a_detail.status_code == 200
+    assert a_detail.json()["definition"]["agents"][0]["instructions"] == "A's private definition"
+    assert b_cannot_read_a.status_code == 404
