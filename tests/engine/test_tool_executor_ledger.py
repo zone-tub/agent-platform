@@ -536,6 +536,7 @@ async def test_stale_worker_cannot_start_a_prepared_tool_invocation(tmp_path):
         "perform",
         arguments_fingerprint({"value": 1}),
         tool_contract_fingerprint=tool_contract_fingerprint(tool),
+        idempotency_key=invocation_idempotency_key(execution_id, "worker", 0),
     )
     repository.release_execution_lease(execution_id, "worker-a")
     assert repository.acquire_execution_lease(execution_id, "worker-b", 30) is True
