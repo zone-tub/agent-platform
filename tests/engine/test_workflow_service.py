@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 
 import pytest
 
@@ -8,6 +9,7 @@ TEST_API_KEYS = {TEST_API_KEY: {"subject": "test-user", "roles": ["user", "appro
 from engine.agents.base import Agent, AgentCondition, AgentContext, AgentResult
 from engine.execution.errors import WorkflowValidationError
 from engine.workflows import WorkflowDefinition, WorkflowExecutionService
+from engine.workflows.service import ExecutionSnapshot
 
 
 class RecordingRunner:
@@ -190,6 +192,36 @@ async def test_execution_history_survives_service_recreation(tmp_path):
     assert restored.results[0].agent_id == "researcher"
     assert len(second_service.events(execution_id)) == 4
 
+
+
+@pytest.mark.parametrize("status", ["queued", "running", "waiting_for_approval"])
+def test_service_startup_marks_incomplete_persisted_runs_interrupted(tmp_path, status):
+    from engine.persistence import WorkflowRepository
+
+    database_url = f"sqlite:///{tmp_path / 'interrupted-runs.db'}"
+    repository = WorkflowRepository(database_url)
+    started_at = datetime.now(timezone.utc)
+    snapshot = ExecutionSnapshot(
+        execution_id=f"stale-{status}",
+        workflow_name="Restart recovery",
+        status=status,
+        task="A run that was active before restart",
+        started_at=started_at,
+        finished_at=None,
+    )
+    repository.save_execution(
+        snapshot,
+        {"name": "Restart recovery", "agents": []},
+        owner_id="recovery-test",
+    )
+
+    service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+
+    restored = service.get(snapshot.execution_id)
+    assert restored is not None
+    assert restored.status == "interrupted"
+    assert restored.finished_at is not None
+    assert restored.error == "Execution interrupted by service restart."
 
 def test_repository_lists_execution_history(tmp_path):
     from engine.persistence import WorkflowRepository
