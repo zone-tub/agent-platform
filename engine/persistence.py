@@ -77,6 +77,18 @@ class ApiKeyRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class WorkflowRepository:
+    """SQLAlchemy-backed persistence for workflow definitions, runs, and events."""
+
+    def __init__(self, database_url: str | None = None):
+        url = database_url or os.getenv("AGENT_PLATFORM_DATABASE_URL", "sqlite:///./agent_platform.db")
+        options: dict[str, Any] = {"pool_pre_ping": True}
+        if url.startswith("sqlite"):
+            options["connect_args"] = {"check_same_thread": False}
+        self.engine = create_engine(url, **options)
+        self.sessions = sessionmaker(self.engine, expire_on_commit=False)
+        Base.metadata.create_all(self.engine)
+
     def save_api_key(self, record: dict[str, Any], *, only_if_missing: bool = False) -> None:
         with self.sessions.begin() as session:
             item = session.get(ApiKeyRecord, record["key_id"])
@@ -122,18 +134,6 @@ class ApiKeyRecord(Base):
                 return False
             item.revoked = True
             return True
-
-class WorkflowRepository:
-    """SQLAlchemy-backed persistence for workflow definitions, runs, and events."""
-
-    def __init__(self, database_url: str | None = None):
-        url = database_url or os.getenv("AGENT_PLATFORM_DATABASE_URL", "sqlite:///./agent_platform.db")
-        options: dict[str, Any] = {"pool_pre_ping": True}
-        if url.startswith("sqlite"):
-            options["connect_args"] = {"check_same_thread": False}
-        self.engine = create_engine(url, **options)
-        self.sessions = sessionmaker(self.engine, expire_on_commit=False)
-        Base.metadata.create_all(self.engine)
 
     def save_definition(self, name: str, definition: dict[str, Any], updated_at: datetime) -> None:
         with self.sessions.begin() as session:
