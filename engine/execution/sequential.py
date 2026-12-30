@@ -18,6 +18,19 @@ class SequentialExecutor:
         if self.on_event is not None:
             await self.on_event(RuntimeEvent(name=event_name, workflow_id=workflow_id, agent_id=agent_id, data=dict(data)))
 
+    @staticmethod
+    def _condition_matches(agent: Agent, context: AgentContext) -> bool:
+        condition = agent.condition
+        if condition is None:
+            return True
+        outputs = context.state.get("agent_outputs", {})
+        value = outputs.get(condition.source_agent_id) if isinstance(outputs, dict) else None
+        for part in condition.field_path.split("."):
+            if not isinstance(value, dict) or part not in value:
+                return False
+            value = value[part]
+        return value == condition.equals
+
     async def _run_agent(self, agent: Agent, context: AgentContext, workflow_id: str) -> AgentResult:
         await self._emit("agent.started", workflow_id, agent.id, name=agent.name)
         for attempt in range(agent.max_retries + 1):
@@ -56,6 +69,15 @@ class SequentialExecutor:
         await self._emit("workflow.started", workflow_id, task=task, agent_count=len(agents))
         try:
             for agent in agents:
+                if not self._condition_matches(agent, context):
+                    await self._emit(
+                        "agent.skipped",
+                        workflow_id,
+                        agent.id,
+                        reason="condition_not_met",
+                        condition_source=agent.condition.source_agent_id,
+                    )
+                    continue
                 result = await self._run_agent(agent, context, workflow_id)
                 results.append(result)
                 context.state[agent.id] = result.output
