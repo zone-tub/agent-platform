@@ -1832,3 +1832,99 @@ async def test_expired_worker_stops_when_another_service_takes_over(tmp_path):
     assert persisted["status"] == "completed"
     assert repository.get_execution_lease(execution_id) is None
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_from_another_service_process_reaches_worker(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'remote-cancel.db'}")
+    entered = asyncio.Event()
+
+    class WaitingRunner:
+        async def run(self, agent, context):
+            entered.set()
+            await asyncio.Event().wait()
+
+    first_service = WorkflowExecutionService(
+        WaitingRunner(),
+        repository,
+        lease_ttl_seconds=1,
+        lease_heartbeat_interval_seconds=0.02,
+    )
+    definition = WorkflowDefinition(
+        name="Remote cancel",
+        agents=(Agent("worker", "Worker", "Wait for cancellation."),),
+    )
+    execution_id = await first_service.start(definition, "Cancel remotely.")
+    await asyncio.wait_for(entered.wait(), timeout=1)
+
+    second_service = WorkflowExecutionService(
+        WaitingRunner(),
+        repository,
+        lease_ttl_seconds=1,
+        lease_heartbeat_interval_seconds=0.02,
+    )
+    assert second_service.get(execution_id).status == "running"
+    assert await second_service.cancel(execution_id) is True
+
+    for _ in range(100):
+        if second_service.get(execution_id).status == "cancelled":
+            break
+        await asyncio.sleep(0.01)
+
+    assert second_service.get(execution_id).status == "cancelled"
+    assert repository.get_execution_lease(execution_id) is None
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_event_stream_from_another_service_process_receives_live_events(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'remote-event-stream.db'}")
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    class ControlledRunner:
+        async def run(self, agent, context):
+            entered.set()
+            await release.wait()
+            return AgentResult(agent.id, "Finished after stream attached.")
+
+    first_service = WorkflowExecutionService(
+        ControlledRunner(),
+        repository,
+        lease_ttl_seconds=1,
+        lease_heartbeat_interval_seconds=0.02,
+    )
+    definition = WorkflowDefinition(
+        name="Remote event stream",
+        agents=(Agent("worker", "Worker", "Wait then finish."),),
+    )
+    execution_id = await first_service.start(definition, "Stream events.")
+    await asyncio.wait_for(entered.wait(), timeout=1)
+
+    second_service = WorkflowExecutionService(
+        ControlledRunner(),
+        repository,
+        lease_ttl_seconds=1,
+        lease_heartbeat_interval_seconds=0.02,
+        event_poll_interval_seconds=0.01,
+    )
+
+    async def collect_events():
+        return [
+            event.name async for event in second_service.stream(execution_id)
+        ]
+
+    stream_task = asyncio.create_task(collect_events())
+    await asyncio.sleep(0.04)
+    release.set()
+    event_names = await asyncio.wait_for(stream_task, timeout=2)
+
+    assert "workflow.started" in event_names
+    assert "agent.started" in event_names
+    assert "agent.completed" in event_names
+    assert "workflow.completed" in event_names
+    repository.engine.dispose()
