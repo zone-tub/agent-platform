@@ -153,9 +153,9 @@ class LLMRunner:
                             )
                         result_message = candidate
                         cursor += 1
-                    elif cursor < len(records) and records[cursor]["message"].get("role") == "assistant":
+                    elif cursor < len(records):
                         raise ToolTranscriptRecoveryError(
-                            "Saved transcript is missing a tool result before the next model response."
+                            "Saved transcript is missing a tool result before the next message."
                         )
 
                 invocation = repository.get_tool_invocation_at_position(
@@ -228,9 +228,13 @@ class LLMRunner:
                         )
                 call_index += 1
 
-        if len(invocations) != call_index:
+        invocation_indexes = [item["call_index"] for item in invocations]
+        if (
+            len(invocations) > call_index
+            or invocation_indexes != list(range(len(invocations)))
+        ):
             raise ToolTranscriptRecoveryError(
-                "Tool invocation ledger contains records not represented in the saved transcript."
+                "Tool invocation ledger contains records outside the saved call sequence."
             )
         return True
 
@@ -259,13 +263,13 @@ class LLMRunner:
             execution_id, agent.id, attempt_index
         )
         if not records:
-            raise RuntimeError(
+            raise ToolTranscriptRecoveryError(
                 f"No saved transcript exists for agent {agent.id!r} attempt {attempt_index}."
             )
         if [item["sequence"] for item in records] != list(range(len(records))):
-            raise RuntimeError("Saved tool transcript has a sequence gap.")
+            raise ToolTranscriptRecoveryError("Saved tool transcript has a sequence gap.")
         if records[0]["message"] != initial_message:
-            raise RuntimeError(
+            raise ToolTranscriptRecoveryError(
                 "Saved tool transcript does not match the current agent input; refusing replay."
             )
 
@@ -293,11 +297,11 @@ class LLMRunner:
                             else raw_arguments
                         )
                     except (TypeError, ValueError) as exc:
-                        raise RuntimeError(
+                        raise ToolTranscriptRecoveryError(
                             "Saved transcript contains invalid tool-call arguments."
                         ) from exc
                     if not isinstance(arguments, dict):
-                        raise RuntimeError(
+                        raise ToolTranscriptRecoveryError(
                             "Saved transcript tool-call arguments must be a JSON object."
                         )
 
@@ -307,7 +311,7 @@ class LLMRunner:
                             next_message.get("role") != "tool"
                             or next_message.get("tool_call_id") != saved_call.get("id")
                         ):
-                            raise RuntimeError(
+                            raise ToolTranscriptRecoveryError(
                                 "Saved transcript tool results are out of order; refusing replay."
                             )
                         invocation = repository.get_tool_invocation_at_position(
@@ -351,14 +355,19 @@ class LLMRunner:
                         messages.append(next_message)
                         cursor += 1
                     else:
-                        result = await self.tool_executor.execute(
-                            agent_id=agent.id,
-                            call=ToolCall(tool_name=tool_name, arguments=arguments),
-                            approval_handler=context.state.get("approval_handler"),
-                            invocation_repository=repository,
-                            execution_id=execution_id,
-                            call_index=call_index,
-                        )
+                        try:
+                            result = await self.tool_executor.execute(
+                                agent_id=agent.id,
+                                call=ToolCall(tool_name=tool_name, arguments=arguments),
+                                approval_handler=context.state.get("approval_handler"),
+                                invocation_repository=repository,
+                                execution_id=execution_id,
+                                call_index=call_index,
+                            )
+                        except (ToolInvocationRecoveryError, ToolApprovalDenied, ValueError) as exc:
+                            raise ToolTranscriptRecoveryError(
+                                f"Saved tool call at position {call_index} cannot be reconciled safely: {exc}"
+                            ) from exc
                         tool_message = {
                             "role": "tool",
                             "tool_call_id": saved_call.get("id"),
@@ -377,7 +386,7 @@ class LLMRunner:
                 continue
 
             if message.get("role") == "tool":
-                raise RuntimeError(
+                raise ToolTranscriptRecoveryError(
                     "Saved transcript contains an unpaired tool result; refusing replay."
                 )
             messages.append(message)
