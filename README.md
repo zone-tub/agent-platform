@@ -25,7 +25,7 @@ npm install
 npm run dev
 ```
 
-The visual editor is being integrated with the FastAPI workflow APIs in follow-up milestones. Workflow execution from the UI is not connected yet.
+The visual editor can connect to the FastAPI runtime using a bearer API key, submit AI-agent graph workflows, and poll execution status. Trigger, tool, condition, and output blocks are still visual-only; live event streaming and API-backed draft persistence remain future milestones. See [frontend/README.md](frontend/README.md) for setup and security notes.
 
 ## Repository layout
 
