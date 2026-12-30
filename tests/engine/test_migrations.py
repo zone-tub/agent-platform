@@ -17,6 +17,16 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
         assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints", "workflow_tool_invocations", "workflow_agent_transcripts", "workflow_execution_leases"}.issubset(
             set(inspector.get_table_names())
         )
+        slot_columns = {item["name"] for item in inspector.get_columns("workflow_agent_slots")}
+        assert {
+            "slot_number", "execution_id", "agent_id", "worker_id",
+            "heartbeat_at", "expires_at",
+        }.issubset(slot_columns)
+        assert {
+            "ix_workflow_agent_slots_execution_id",
+            "ix_workflow_agent_slots_worker_id",
+            "ix_workflow_agent_slots_expires_at",
+        }.issubset({item["name"] for item in inspector.get_indexes("workflow_agent_slots")})
         execution_columns = {item["name"] for item in inspector.get_columns("workflow_executions")}
         assert {"owner_id", "workflow_version", "cancel_requested_at"}.issubset(execution_columns)
         checkpoint_columns = {item["name"] for item in inspector.get_columns("workflow_agent_checkpoints")}
