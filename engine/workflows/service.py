@@ -51,6 +51,14 @@ class WorkflowExecutionService:
                     "tools": list(agent.tools),
                     "max_retries": agent.max_retries,
                     "timeout_seconds": agent.timeout_seconds,
+                    "condition": (
+                        {
+                            "source_agent_id": agent.condition.source_agent_id,
+                            "field_path": agent.condition.field_path,
+                            "equals": agent.condition.equals,
+                        }
+                        if agent.condition is not None else None
+                    ),
                 }
                 for agent in definition.agents
             ],
