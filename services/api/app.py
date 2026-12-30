@@ -61,6 +61,27 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"execution_id": execution_id, "status": "queued"}
 
+    @application.get("/workflows/runs", tags=["workflows"])
+    async def list_workflows(limit: int = 50) -> list[dict[str, Any]]:
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        if limit < 1 or limit > 200:
+            raise HTTPException(status_code=422, detail="Limit must be between 1 and 200.")
+        return [
+            {
+                "execution_id": item["execution_id"],
+                "workflow_name": item["workflow_name"],
+                "status": item["status"],
+                "task": item["task"],
+                "started_at": item["started_at"].isoformat(),
+                "finished_at": item["finished_at"].isoformat() if item["finished_at"] else None,
+                "results": item["results"],
+                "error": item["error"],
+            }
+            for item in service.list_executions(limit)
+        ]
+
     @application.get("/workflows/runs/{execution_id}", tags=["workflows"])
     async def get_workflow(execution_id: str) -> dict[str, Any]:
         service = application.state.workflow_service
