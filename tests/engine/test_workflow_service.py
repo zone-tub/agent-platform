@@ -429,3 +429,16 @@ async def test_api_accepts_graph_workflow_dependencies():
         "research",
         "analysis",
     ]
+
+
+
+def test_parallel_workflow_rejects_dependencies():
+    with pytest.raises(WorkflowValidationError, match="dependencies require"):
+        WorkflowDefinition(
+            name="Invalid parallel dependencies",
+            mode="parallel",
+            agents=(
+                Agent("first", "First", "Work"),
+                Agent("second", "Second", "Work", depends_on=("first",)),
+            ),
+        )
