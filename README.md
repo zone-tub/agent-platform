@@ -251,7 +251,13 @@ Each API-key principal may optionally include `not_before` and `expires_at` ISO 
 }
 ```
 
-The key map and its lifecycle metadata are loaded at application startup. Updating, rotating, or revoking a key still requires updating deployment configuration and restarting the API; expiry enforcement itself happens on every authenticated request. An `admin` role can approve every tool. By default, the `approver` role can approve tools. Override a tool's required roles with `AGENT_PLATFORM_TOOL_APPROVAL_ROLES`, a JSON object mapping tool names to role arrays, for example:
+The environment-configured key map and its lifecycle metadata are loaded at application startup. In addition, an authenticated principal with the `admin` role can manage keys at runtime without restarting:
+
+- `GET /admin/api-keys` lists key IDs, subjects, roles, validity windows, and revocation state. It never returns secret values.
+- `POST /admin/api-keys` creates a key. Send JSON with `subject`, optional `roles`, and optional timezone-aware `not_before` / `expires_at`. The response returns the generated secret exactly once; store it securely.
+- `DELETE /admin/api-keys/{key_id}` revokes a key immediately for subsequent authentication checks.
+
+Runtime-created key secrets are stored only as SHA-256 digests in application memory; the raw secret is not retained. Runtime-created keys and revocation changes are therefore lost when the process restarts. For durable configuration, continue to manage environment-configured keys through deployment configuration; restart after changing those values. Runtime admin endpoints require an active admin key, so retain a separate break-glass admin credential outside the runtime-managed keys. An `admin` role can approve every tool. By default, the `approver` role can approve tools. Override a tool's required roles with `AGENT_PLATFORM_TOOL_APPROVAL_ROLES`, a JSON object mapping tool names to role arrays, for example:
 
 ```json
 {
