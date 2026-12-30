@@ -247,7 +247,9 @@ class WorkflowExecutionService:
             lease_worker_id=self.worker_id,
         )
         try:
-            self.repository.save_execution(snapshot, definition_data, persisted["owner_id"])
+            self.repository.save_execution(
+                snapshot, definition_data, persisted["owner_id"], lease_worker_id=self.worker_id
+            )
             self._executions[execution_id] = record
             record.task_handle = asyncio.create_task(
                 self._run(record, definition, persisted["task"]),
@@ -291,7 +293,9 @@ class WorkflowExecutionService:
             lease_worker_id=self.worker_id,
         )
         try:
-            self.repository.save_execution(snapshot, definition_data, owner_id)
+            self.repository.save_execution(
+                snapshot, definition_data, owner_id, lease_worker_id=self.worker_id
+            )
             self._executions[execution_id] = record
             record.task_handle = asyncio.create_task(
                 self._run(record, definition, task),
@@ -387,7 +391,10 @@ class WorkflowExecutionService:
             started_at=current.started_at,
             finished_at=None,
         )
-        self.repository.save_execution(record.snapshot, record.definition_data, record.owner_id)
+        self.repository.save_execution(
+                record.snapshot, record.definition_data, record.owner_id,
+                lease_worker_id=record.lease_worker_id,
+            )
 
         async def on_event(event: RuntimeEvent) -> None:
             await self._publish(record, event)
@@ -412,7 +419,10 @@ class WorkflowExecutionService:
                 results=active.results,
                 error=active.error,
             )
-            self.repository.save_execution(record.snapshot, record.definition_data, record.owner_id)
+            self.repository.save_execution(
+                record.snapshot, record.definition_data, record.owner_id,
+                lease_worker_id=record.lease_worker_id,
+            )
             await self._publish(
                 record,
                 RuntimeEvent(
@@ -455,7 +465,8 @@ class WorkflowExecutionService:
                         results=active.results,
                     )
                     self.repository.save_execution(
-                        record.snapshot, record.definition_data, record.owner_id
+                        record.snapshot, record.definition_data, record.owner_id,
+                        lease_worker_id=record.lease_worker_id,
                     )
                 await self._publish(
                     record,
@@ -516,7 +527,10 @@ class WorkflowExecutionService:
                 finished_at=datetime.now(timezone.utc),
                 results=tuple(results),
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+            self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
         except asyncio.TimeoutError:
             timeout_message = f"Workflow timed out after {definition.timeout_seconds} seconds."
             await self._publish(
@@ -537,7 +551,10 @@ class WorkflowExecutionService:
                 finished_at=datetime.now(timezone.utc),
                 error=timeout_message,
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+            self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
         except asyncio.CancelledError:
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
@@ -554,7 +571,10 @@ class WorkflowExecutionService:
                 ),
             )
             if not record.lease_lost:
-                self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+                self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
             raise
         except ToolTranscriptRecoveryError as exc:
             lease_lost = "worker lease" in str(exc).lower()
@@ -571,7 +591,10 @@ class WorkflowExecutionService:
                 error=str(exc),
             )
             if not lease_lost:
-                self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+                self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
         except Exception as exc:
             recovery_error = exc if isinstance(exc, ToolTranscriptRecoveryError) else exc.__cause__
             lease_error = (
@@ -594,7 +617,10 @@ class WorkflowExecutionService:
                     error=str(recovery_error),
                 )
                 if lease_error is None:
-                    self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+                    self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
             else:
                 record.snapshot = ExecutionSnapshot(
                     execution_id=current.execution_id,
@@ -606,7 +632,10 @@ class WorkflowExecutionService:
                     finished_at=datetime.now(timezone.utc),
                     error=str(exc),
                 )
-                self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+                self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
         finally:
             heartbeat_task.cancel()
             await asyncio.gather(heartbeat_task, return_exceptions=True)
@@ -704,7 +733,10 @@ class WorkflowExecutionService:
                     results=active.results,
                     error=active.error,
                 )
-                self.repository.save_execution(record.snapshot, record.definition_data, record.owner_id)
+                self.repository.save_execution(
+                record.snapshot, record.definition_data, record.owner_id,
+                lease_worker_id=record.lease_worker_id,
+            )
         return request
 
     def list_executions(self, limit: int = 50, *, owner_id: str | None = None) -> list[dict[str, Any]]:
