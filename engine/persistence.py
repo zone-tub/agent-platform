@@ -1343,6 +1343,19 @@ class WorkflowRepository:
                 "definition": json.loads(record.definition_json),
             }
 
+    def list_interrupted_executions(self) -> list[dict[str, Any]]:
+        """Return interrupted executions in oldest-first order for recovery."""
+        with self.sessions() as session:
+            records = session.scalars(
+                select(WorkflowExecutionRecord)
+                .where(WorkflowExecutionRecord.status == "interrupted")
+                .order_by(WorkflowExecutionRecord.started_at.asc())
+            ).all()
+            return [
+                {"execution_id": item.execution_id, "owner_id": item.owner_id}
+                for item in records
+            ]
+
     def list_executions(self, limit: int = 50, owner_id: str | None = None) -> list[dict[str, Any]]:
         with self.sessions() as session:
             query = select(WorkflowExecutionRecord)

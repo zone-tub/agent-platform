@@ -1,3 +1,4 @@
+import asyncio
 import json
 import hmac
 import os
@@ -126,6 +127,7 @@ def create_app(
     api_keys: dict[str, dict[str, Any]] | None = None,
     tool_approval_roles: dict[str, list[str]] | None = None,
     approval_redacted_fields: set[str] | None = None,
+    auto_resume_interrupted: bool = True,
 ) -> FastAPI:
     application = FastAPI(
         title="Agent Platform API",
@@ -133,6 +135,34 @@ def create_app(
         description="Build and orchestrate collaborative AI agents.",
     )
     application.state.workflow_service = workflow_service
+    application.state.auto_resume_interrupted = auto_resume_interrupted
+
+    @application.on_event("startup")
+    async def start_interrupted_workflow_recovery() -> None:
+        service = application.state.workflow_service
+        if service is None or not application.state.auto_resume_interrupted:
+            return
+
+        async def recovery_loop() -> None:
+            while True:
+                try:
+                    application.state.workflow_recovery_report = (
+                        await service.recover_interrupted_executions()
+                    )
+                except Exception as exc:
+                    application.state.workflow_recovery_report = {"error": str(exc)}
+                await asyncio.sleep(service.lease_heartbeat_interval_seconds)
+
+        application.state.workflow_recovery_task = asyncio.create_task(
+            recovery_loop(), name="agent-platform-workflow-recovery"
+        )
+
+    @application.on_event("shutdown")
+    async def stop_interrupted_workflow_recovery() -> None:
+        task = getattr(application.state, "workflow_recovery_task", None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     configured_keys = api_keys
     if configured_keys is None:
         raw_keys = os.environ.get("AGENT_PLATFORM_API_KEYS", "{}")

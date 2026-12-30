@@ -208,10 +208,50 @@ class WorkflowExecutionService:
             timeout_seconds=data.get("timeout_seconds"),
         )
 
+    async def recover_interrupted_executions(self) -> dict[str, list[dict[str, str]]]:
+        """Automatically resume interrupted runs that pass the normal safety checks.
+
+        A competing API process may claim a run first. The durable execution lease
+        makes that race safe; runs that cannot be replayed remain interrupted.
+        """
+        self.repository.interrupt_incomplete_executions()
+        self.repository.interrupt_pending_approvals()
+        report: dict[str, list[dict[str, str]]] = {"resumed": [], "skipped": []}
+        for item in self.repository.list_interrupted_executions():
+            execution_id = item["execution_id"]
+            try:
+                resumed = await self.resume(execution_id, owner_id=item["owner_id"])
+            except Exception as exc:
+                report["skipped"].append({
+                    "execution_id": execution_id,
+                    "reason": str(exc),
+                })
+                continue
+            if resumed:
+                report["resumed"].append({"execution_id": execution_id})
+            else:
+                report["skipped"].append({
+                    "execution_id": execution_id,
+                    "reason": "Another worker claimed the execution or it is no longer resumable.",
+                })
+        return report
+
     async def resume(self, execution_id: str, *, owner_id: str | None = None) -> bool:
         """Resume an interrupted workflow only after strict recovery validation."""
-        if execution_id in self._executions:
-            return False
+        existing = self._executions.get(execution_id)
+        if existing is not None:
+            # A completed local task can leave an interrupted snapshot in memory
+            # after lease loss or a failed recovery attempt. Allow that run to be
+            # claimed again, but never replace a task that is still active.
+            if (
+                existing.snapshot.status != "interrupted"
+                or (
+                    existing.task_handle is not None
+                    and not existing.task_handle.done()
+                )
+            ):
+                return False
+            self._executions.pop(execution_id, None)
         self.repository.interrupt_incomplete_executions()
         self.repository.interrupt_pending_approvals()
         persisted = self.repository.get_execution(execution_id)
