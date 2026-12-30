@@ -325,11 +325,6 @@ class WorkflowExecutionService:
             return
         while True:
             await asyncio.sleep(self.lease_heartbeat_interval_seconds)
-            if self.repository.is_execution_cancel_requested(record.snapshot.execution_id):
-                record.cancel_requested = True
-                if record.task_handle is not None and not record.task_handle.done():
-                    record.task_handle.cancel()
-                return
             try:
                 renewed = self.repository.renew_execution_lease(
                     record.snapshot.execution_id,
@@ -339,6 +334,11 @@ class WorkflowExecutionService:
             except Exception:
                 renewed = False
             if renewed:
+                if self.repository.is_execution_cancel_requested(record.snapshot.execution_id):
+                    record.cancel_requested = True
+                    if record.task_handle is not None and not record.task_handle.done():
+                        record.task_handle.cancel()
+                    return
                 continue
             persisted = self.repository.get_execution(record.snapshot.execution_id)
             lease = self.repository.get_execution_lease(record.snapshot.execution_id)
