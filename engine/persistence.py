@@ -335,6 +335,23 @@ class WorkflowRepository:
                 for key, value in values.items():
                     setattr(record, key, value)
 
+    def get_approval(self, approval_id: str) -> dict[str, Any] | None:
+        with self.sessions() as session:
+            item = session.get(ToolApprovalRecord, approval_id)
+            if item is None:
+                return None
+            return {
+                "approval_id": item.approval_id,
+                "execution_id": item.execution_id,
+                "agent_id": item.agent_id,
+                "tool_name": item.tool_name,
+                "arguments": json.loads(item.arguments_json),
+                "status": item.status,
+                "created_at": item.created_at,
+                "resolved_at": item.resolved_at,
+                "decided_by": item.decided_by,
+            }
+
     def get_approvals(self, execution_id: str) -> tuple[dict[str, Any], ...]:
         with self.sessions() as session:
             records = session.scalars(
