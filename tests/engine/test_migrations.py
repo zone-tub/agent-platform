@@ -14,7 +14,7 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
     engine = create_engine(database_url)
     try:
         inspector = inspect(engine)
-        assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals"}.issubset(
+        assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys"}.issubset(
             set(inspector.get_table_names())
         )
         execution_columns = {item["name"] for item in inspector.get_columns("workflow_executions")}
@@ -36,7 +36,7 @@ def test_initial_migration_can_be_downgraded(tmp_path):
 
     engine = create_engine(database_url)
     try:
-        assert not {"workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals"}.intersection(
+        assert not {"workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys"}.intersection(
             set(inspect(engine).get_table_names())
         )
     finally:
