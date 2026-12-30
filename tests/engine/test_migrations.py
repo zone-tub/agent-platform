@@ -18,7 +18,7 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
             set(inspector.get_table_names())
         )
         execution_columns = {item["name"] for item in inspector.get_columns("workflow_executions")}
-        assert {"owner_id", "workflow_version"}.issubset(execution_columns)
+        assert {"owner_id", "workflow_version", "cancel_requested_at"}.issubset(execution_columns)
         checkpoint_columns = {item["name"] for item in inspector.get_columns("workflow_agent_checkpoints")}
         assert {"execution_id", "agent_id", "output_json", "usage_json", "completed_at"}.issubset(checkpoint_columns)
         invocation_columns = {item["name"] for item in inspector.get_columns("workflow_tool_invocations")}
