@@ -472,3 +472,133 @@ async def test_api_returns_422_for_invalid_workflow_dependencies():
 
     assert response.status_code == 422
     assert "unknown agents" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_service_limits_concurrent_agents():
+    active = 0
+    max_active = 0
+
+    class ConcurrentRunner:
+        async def run(self, agent, context):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.02)
+            active -= 1
+            return AgentResult(agent.id, agent.id)
+
+    service = WorkflowExecutionService(ConcurrentRunner())
+    definition = WorkflowDefinition(
+        name="Bounded parallel run",
+        mode="parallel",
+        max_concurrency=2,
+        agents=tuple(
+            Agent(f"agent-{index}", f"Agent {index}", "Work")
+            for index in range(6)
+        ),
+    )
+    execution_id = await service.start(definition, "Run bounded tasks")
+
+    for _ in range(100):
+        snapshot = service.get(execution_id)
+        if snapshot.status in {"completed", "failed", "timed_out"}:
+            break
+        await asyncio.sleep(0.01)
+
+    assert snapshot.status == "completed"
+    assert max_active == 2
+    assert len(snapshot.results) == 6
+
+
+@pytest.mark.asyncio
+async def test_service_marks_workflow_timed_out_and_cleans_up_agents():
+    cancelled = asyncio.Event()
+
+    class SlowRunner:
+        async def run(self, agent, context):
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+    service = WorkflowExecutionService(SlowRunner())
+    definition = WorkflowDefinition(
+        name="Timed workflow",
+        mode="parallel",
+        timeout_seconds=0.03,
+        agents=(
+            Agent("first", "First", "Wait"),
+            Agent("second", "Second", "Wait"),
+        ),
+    )
+    execution_id = await service.start(definition, "Time out this workflow")
+
+    for _ in range(100):
+        snapshot = service.get(execution_id)
+        if snapshot.status in {"completed", "failed", "timed_out"}:
+            break
+        await asyncio.sleep(0.01)
+
+    assert snapshot.status == "timed_out"
+    assert "timed out after 0.03 seconds" in snapshot.error
+    assert cancelled.is_set()
+    assert any(event.name == "workflow.timed_out" for event in service.events(execution_id))
+
+
+def test_workflow_definition_validates_execution_limits():
+    with pytest.raises(WorkflowValidationError, match="max_concurrency"):
+        WorkflowDefinition(
+            name="Invalid concurrency",
+            agents=(Agent("a", "A", "Work"),),
+            max_concurrency=0,
+        )
+    with pytest.raises(WorkflowValidationError, match="timeout_seconds"):
+        WorkflowDefinition(
+            name="Invalid timeout",
+            agents=(Agent("a", "A", "Work"),),
+            timeout_seconds=0,
+        )
+
+
+@pytest.mark.asyncio
+async def test_api_accepts_workflow_execution_limits():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    service = WorkflowExecutionService(RecordingRunner())
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(service)),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/workflows/runs",
+            json={
+                "name": "Bounded API workflow",
+                "task": "Check execution settings",
+                "mode": "parallel",
+                "max_concurrency": 2,
+                "timeout_seconds": 3,
+                "agents": [
+                    {"id": "one", "name": "One", "instructions": "Work"},
+                    {"id": "two", "name": "Two", "instructions": "Work"},
+                ],
+            },
+        )
+
+    assert response.status_code == 202
+    execution_id = response.json()["execution_id"]
+    assert service._executions[execution_id].snapshot.status in {"queued", "running", "completed"}
+    assert service._definition_data(
+        WorkflowDefinition(
+            name="Bounded API workflow",
+            mode="parallel",
+            max_concurrency=2,
+            timeout_seconds=3,
+            agents=(
+                Agent("one", "One", "Work"),
+                Agent("two", "Two", "Work"),
+            ),
+        )
+    )["max_concurrency"] == 2
