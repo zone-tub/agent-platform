@@ -558,6 +558,24 @@ class WorkflowExecutionService:
                 if definition.timeout_seconds is not None
                 else await execution
             )
+            if self.repository.is_execution_cancel_requested(current.execution_id):
+                record.cancel_requested = True
+                record.snapshot = ExecutionSnapshot(
+                    execution_id=current.execution_id,
+                    workflow_name=current.workflow_name,
+                    workflow_version=current.workflow_version,
+                    status="cancelled",
+                    task=task,
+                    started_at=current.started_at,
+                    finished_at=datetime.now(timezone.utc),
+                    results=tuple(results),
+                    error="Execution cancelled by request.",
+                )
+                self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
+                return
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
