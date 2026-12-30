@@ -254,13 +254,19 @@ def create_app(
         execution_id: str,
         authorization: str | None = Header(default=None),
     ) -> list[dict[str, Any]]:
-        authenticate_approver(authorization)
+        principal = authenticate_approver(authorization)
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
         approvals = service.approvals(execution_id)
         if approvals is None:
             raise HTTPException(status_code=404, detail="Workflow execution not found.")
+        visible = []
+        for item in approvals:
+            required = set(application.state.tool_approval_roles.get(item.tool_name, ["approver"]))
+            roles = set(principal["roles"])
+            if "admin" in roles or required & roles:
+                visible.append(item)
         return [
             {
                 "approval_id": item.approval_id,
@@ -272,7 +278,7 @@ def create_app(
                 "created_at": item.created_at.isoformat(),
                 "resolved_at": item.resolved_at.isoformat() if item.resolved_at else None,
             }
-            for item in approvals
+            for item in visible
         ]
 
     @application.post("/workflows/approvals/{approval_id}/decision", tags=["approvals"])
