@@ -2,7 +2,7 @@
 
 ## Status
 
-Design proposal. This document does not enable tool-calling workflow resume. Until the runtime implements and tests the persistence and replay contract below, workflows containing tool-calling agents must continue to be rejected by the resume endpoint.
+Implementation in progress. The invocation ledger and append-only per-agent transcript persistence are implemented, but this document does not enable tool-calling workflow resume. Until the full persistence, idempotency, approval-linkage, replay, and failure-injection contract below is implemented and tested, workflows containing tool-calling agents must continue to be rejected by the resume endpoint.
 
 ## Problem
 
