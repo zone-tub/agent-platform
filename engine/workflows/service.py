@@ -387,6 +387,30 @@ class WorkflowExecutionService:
             for queue in tuple(record.subscribers):
                 await queue.put(None)
             return
+        if self.repository.is_execution_cancel_requested(record.snapshot.execution_id):
+            record.cancel_requested = True
+            record.snapshot = ExecutionSnapshot(
+                execution_id=record.snapshot.execution_id,
+                workflow_name=record.snapshot.workflow_name,
+                workflow_version=record.snapshot.workflow_version,
+                status="cancelled",
+                task=task,
+                started_at=record.snapshot.started_at,
+                finished_at=datetime.now(timezone.utc),
+                results=record.snapshot.results,
+                error="Execution cancelled by request.",
+            )
+            self.repository.save_execution(
+                record.snapshot, record.definition_data, record.owner_id,
+                lease_worker_id=record.lease_worker_id,
+            )
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    record.snapshot.execution_id, record.lease_worker_id
+                )
+            for queue in tuple(record.subscribers):
+                await queue.put(None)
+            return
         heartbeat_task = asyncio.create_task(
             self._heartbeat_execution_lease(record),
             name=f"workflow-lease-heartbeat-{record.snapshot.execution_id}",
