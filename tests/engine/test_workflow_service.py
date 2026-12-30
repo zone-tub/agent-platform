@@ -442,3 +442,33 @@ def test_parallel_workflow_rejects_dependencies():
                 Agent("second", "Second", "Work", depends_on=("first",)),
             ),
         )
+
+
+@pytest.mark.asyncio
+async def test_api_returns_422_for_invalid_workflow_dependencies():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(WorkflowExecutionService(RecordingRunner()))),
+        base_url="http://test",
+    ) as client:
+        response = await client.post(
+            "/workflows/runs",
+            json={
+                "name": "Invalid graph",
+                "task": "Validate graph",
+                "mode": "graph",
+                "agents": [
+                    {
+                        "id": "first",
+                        "name": "First",
+                        "instructions": "Work",
+                        "depends_on": ["missing"],
+                    }
+                ],
+            },
+        )
+
+    assert response.status_code == 422
+    assert "unknown agents" in response.json()["detail"]
