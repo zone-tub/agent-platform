@@ -52,10 +52,11 @@ class ParallelExecutor(SequentialExecutor):
                 raise failure
             if pending:
                 await asyncio.gather(*pending)
-            results = [restored.get(agent.id) or next(
-                task.result() for task in tasks
-                if task.result().agent_id == agent.id
-            ) for agent in agents]
+            results_by_id = dict(restored)
+            for task in tasks:
+                result = task.result()
+                results_by_id[result.agent_id] = result
+            results = [results_by_id[agent.id] for agent in agents]
         except asyncio.CancelledError:
             for item in tasks:
                 if not item.done():
