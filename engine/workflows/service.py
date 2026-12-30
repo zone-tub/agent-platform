@@ -773,6 +773,13 @@ class WorkflowExecutionService:
             return False
         if record.task_handle.done():
             return False
+        if (
+            record.lease_worker_id is None
+            or not self.repository.renew_execution_lease(
+                execution_id, record.lease_worker_id, self.lease_ttl_seconds
+            )
+        ):
+            record.lease_lost = True
         record.task_handle.cancel()
         await asyncio.gather(record.task_handle, return_exceptions=True)
         if record.snapshot.status in {"queued", "running", "waiting_for_approval"}:
@@ -781,16 +788,18 @@ class WorkflowExecutionService:
                 execution_id=active.execution_id,
                 workflow_name=active.workflow_name,
                 workflow_version=active.workflow_version,
-                status="cancelled",
+                status="interrupted" if record.lease_lost else "cancelled",
                 task=active.task,
                 started_at=active.started_at,
-                finished_at=datetime.now(timezone.utc),
+                finished_at=None if record.lease_lost else datetime.now(timezone.utc),
                 results=active.results,
+                error="Worker lease was lost during cancellation." if record.lease_lost else None,
             )
-            self.repository.save_execution(
-                record.snapshot, record.definition_data, record.owner_id,
-                lease_worker_id=record.lease_worker_id,
-            )
+            if not record.lease_lost:
+                self.repository.save_execution(
+                    record.snapshot, record.definition_data, record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
             if record.lease_worker_id is not None:
                 self.repository.release_execution_lease(
                     execution_id, record.lease_worker_id
