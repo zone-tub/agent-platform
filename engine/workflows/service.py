@@ -32,19 +32,36 @@ class _Execution:
 
 
 class _ConcurrencyLimitedRunner:
-    def __init__(self, runner: AgentRunner, limit: int):
+    def __init__(
+        self,
+        runner: AgentRunner,
+        limit: int,
+        global_semaphore: asyncio.Semaphore,
+    ):
         self.runner = runner
         self.semaphore = asyncio.Semaphore(limit)
+        self.global_semaphore = global_semaphore
 
     async def run(self, agent, context):
-        async with self.semaphore:
-            return await self.runner.run(agent, context)
+        async with self.global_semaphore:
+            async with self.semaphore:
+                return await self.runner.run(agent, context)
 
 
 class WorkflowExecutionService:
-    def __init__(self, runner: AgentRunner, repository: WorkflowRepository | None = None):
+    def __init__(
+        self,
+        runner: AgentRunner,
+        repository: WorkflowRepository | None = None,
+        *,
+        max_concurrent_agents: int = 50,
+    ):
+        if isinstance(max_concurrent_agents, bool) or not isinstance(max_concurrent_agents, int) or max_concurrent_agents < 1:
+            raise ValueError("max_concurrent_agents must be a positive integer.")
         self.runner = runner
         self.repository = repository or WorkflowRepository()
+        self.max_concurrent_agents = max_concurrent_agents
+        self._global_semaphore = asyncio.Semaphore(max_concurrent_agents)
         self._executions: dict[str, _Execution] = {}
 
     @staticmethod
@@ -148,7 +165,11 @@ class WorkflowExecutionService:
             if definition.mode == WorkflowMode.GRAPH
             else SequentialExecutor
         )
-        limited_runner = _ConcurrencyLimitedRunner(self.runner, definition.max_concurrency)
+        limited_runner = _ConcurrencyLimitedRunner(
+            self.runner,
+            definition.max_concurrency,
+            self._global_semaphore,
+        )
         try:
             execution = executor_type(limited_runner, on_event).run(task, definition.agents)
             results = (
