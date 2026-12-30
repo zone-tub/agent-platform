@@ -31,6 +31,49 @@ class AgentRequest(BaseModel):
     depends_on: list[str] = Field(default_factory=list)
 
 
+DEFAULT_APPROVAL_REDACTED_FIELDS = frozenset({
+    "password",
+    "passwd",
+    "secret",
+    "clientsecret",
+    "apikey",
+    "token",
+    "accesstoken",
+    "refreshtoken",
+    "authorization",
+    "privatekey",
+    "credential",
+    "credentials",
+})
+
+
+def redact_approval_arguments(
+    value: Any, sensitive_fields: set[str] | frozenset[str]
+) -> Any:
+    """Return a display-safe copy without changing the arguments used by tools."""
+    normalized_fields = {
+        "".join(character for character in field.casefold() if character.isalnum())
+        for field in sensitive_fields
+    }
+    if isinstance(value, dict):
+        redacted = {}
+        for key, item in value.items():
+            normalized_key = "".join(
+                character for character in str(key).casefold() if character.isalnum()
+            )
+            redacted[key] = (
+                "[REDACTED]"
+                if normalized_key in normalized_fields
+                else redact_approval_arguments(item, sensitive_fields)
+            )
+        return redacted
+    if isinstance(value, list):
+        return [redact_approval_arguments(item, sensitive_fields) for item in value]
+    if isinstance(value, tuple):
+        return [redact_approval_arguments(item, sensitive_fields) for item in value]
+    return value
+
+
 class ApprovalDecisionRequest(BaseModel):
     approved: bool
 
@@ -49,6 +92,7 @@ def create_app(
     *,
     api_keys: dict[str, dict[str, Any]] | None = None,
     tool_approval_roles: dict[str, list[str]] | None = None,
+    approval_redacted_fields: set[str] | None = None,
 ) -> FastAPI:
     application = FastAPI(
         title="Agent Platform API",
@@ -92,6 +136,12 @@ def create_app(
     ):
         raise ValueError("Tool approval roles must map tool names to lists of role names.")
     application.state.tool_approval_roles = configured_tool_roles
+    configured_redacted_fields = approval_redacted_fields or set(DEFAULT_APPROVAL_REDACTED_FIELDS)
+    if not isinstance(configured_redacted_fields, set) or not all(
+        isinstance(field, str) and field.strip() for field in configured_redacted_fields
+    ):
+        raise ValueError("approval_redacted_fields must be a set of non-empty field names.")
+    application.state.approval_redacted_fields = configured_redacted_fields
 
     def authenticate_api_key(provided: str | None) -> dict[str, Any]:
         if not application.state.api_keys:
@@ -300,7 +350,9 @@ def create_app(
                 "execution_id": item.execution_id,
                 "agent_id": item.agent_id,
                 "tool_name": item.tool_name,
-                "arguments": item.arguments,
+                "arguments": redact_approval_arguments(
+                    item.arguments, application.state.approval_redacted_fields
+                ),
                 "status": item.status,
                 "created_at": item.created_at.isoformat(),
                 "resolved_at": item.resolved_at.isoformat() if item.resolved_at else None,
