@@ -78,6 +78,7 @@ class WorkflowToolInvocationRecord(Base):
     call_index: Mapped[int] = mapped_column(Integer, nullable=False)
     tool_name: Mapped[str] = mapped_column(String(255), nullable=False)
     arguments_fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    tool_contract_fingerprint: Mapped[str | None] = mapped_column(String(64))
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     idempotency_key: Mapped[str | None] = mapped_column(String(255), unique=True)
@@ -554,6 +555,7 @@ class WorkflowRepository:
             "call_index": record.call_index,
             "tool_name": record.tool_name,
             "arguments_fingerprint": record.arguments_fingerprint,
+            "tool_contract_fingerprint": record.tool_contract_fingerprint,
             "status": record.status,
             "attempt_count": record.attempt_count,
             "idempotency_key": record.idempotency_key,
@@ -573,6 +575,7 @@ class WorkflowRepository:
         tool_name: str,
         arguments_fingerprint: str,
         *,
+        tool_contract_fingerprint: str | None = None,
         idempotency_key: str | None = None,
         approval_id: str | None = None,
         created_at: datetime | None = None,
@@ -587,6 +590,11 @@ class WorkflowRepository:
             or any(char not in "0123456789abcdef" for char in arguments_fingerprint)
         ):
             raise ValueError("arguments_fingerprint must be a lowercase SHA-256 hex digest.")
+        if tool_contract_fingerprint is not None and (
+            len(tool_contract_fingerprint) != 64
+            or any(char not in "0123456789abcdef" for char in tool_contract_fingerprint)
+        ):
+            raise ValueError("tool_contract_fingerprint must be a lowercase SHA-256 hex digest.")
 
         with self.sessions.begin() as session:
             if approval_id is not None:
@@ -613,10 +621,14 @@ class WorkflowRepository:
                 identity = (
                     record.tool_name,
                     record.arguments_fingerprint,
+                    record.tool_contract_fingerprint,
                     record.idempotency_key,
                     record.approval_id,
                 )
-                requested = (tool_name, arguments_fingerprint, idempotency_key, approval_id)
+                requested = (
+                    tool_name, arguments_fingerprint, tool_contract_fingerprint,
+                    idempotency_key, approval_id,
+                )
                 if identity != requested:
                     raise ValueError(
                         "Tool invocation position already exists with a different identity."
@@ -630,6 +642,7 @@ class WorkflowRepository:
                 call_index=call_index,
                 tool_name=tool_name,
                 arguments_fingerprint=arguments_fingerprint,
+                tool_contract_fingerprint=tool_contract_fingerprint,
                 status="prepared",
                 attempt_count=0,
                 idempotency_key=idempotency_key,
