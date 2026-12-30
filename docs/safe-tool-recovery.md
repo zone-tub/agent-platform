@@ -47,6 +47,8 @@ For a `succeeded` record with matching identity, return the persisted output wit
 
 ## Model-response replay
 
+The runtime now stores an append-only transcript per execution, agent, and agent attempt. Each message has a stable sequence position: the initial user message is stored first, assistant messages containing tool calls are stored before any handler runs, tool-result messages are stored after the invocation result is durable, and the final assistant response is stored last. Re-appending identical content at a position is idempotent, while changed content at an existing position is rejected. Transcript persistence is a foundation only; the runner does not yet restore and continue a saved transcript after interruption. Transcript records can contain sensitive prompts, arguments, and outputs, so database access and retention must be controlled.
+
 Stable invocation indexes alone are insufficient if the model changes its tool-call sequence after restart. The runtime must persist the assistant tool-call message and the corresponding tool results as a per-agent continuation checkpoint, or otherwise prove that replay is following the same ordered call sequence.
 
 On resume, the runner should first load the persisted transcript. It must not ask the model to regenerate already-issued tool calls. After reconciling any uncertain invocation, it should append the stored tool result and continue the conversation from the exact saved transcript.
@@ -82,9 +84,9 @@ Otherwise return a conflict and leave the workflow interrupted for manual reconc
 
 ## Implementation sequence
 
-1. Add the invocation model, migration, repository methods, and persistence tests. Do not change resume eligibility.
-2. Add explicit tool idempotency metadata and handler-key delivery, with validation tests.
-3. Persist per-agent model/tool transcripts and add crash-boundary tests around model response storage, invocation start, handler completion, and result persistence.
+1. [Complete] Add the invocation model, migration, repository methods, and persistence tests. Do not change resume eligibility.
+2. [In progress] Add explicit tool idempotency metadata and handler-key delivery, with validation tests.
+3. [Transcript persistence complete] Persist per-agent model/tool transcripts. Crash-boundary and replay tests remain required.
 4. Link approvals to invocation IDs and test restart behavior for pending, approved, rejected, and completed invocations.
 5. Add resume reconciliation behind the strict eligibility checks. Keep non-idempotent or ambiguous calls blocked.
 6. Document operational recovery for calls that cannot be reconciled automatically.
