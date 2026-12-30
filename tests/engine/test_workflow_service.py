@@ -731,3 +731,70 @@ async def test_service_global_concurrency_limit_applies_across_workflows():
 def test_service_rejects_invalid_global_concurrency_limit():
     with pytest.raises(ValueError, match="max_concurrent_agents"):
         WorkflowExecutionService(RecordingRunner(), max_concurrent_agents=0)
+
+
+
+@pytest.mark.asyncio
+async def test_workflow_api_requires_authentication_and_enforces_owner_isolation():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    service = WorkflowExecutionService(RecordingRunner())
+    keys = {
+        "owner-key-with-more-than-thirty-two-characters": {
+            "subject": "owner-a",
+            "roles": ["user"],
+        },
+        "other-key-with-more-than-thirty-two-characters": {
+            "subject": "owner-b",
+            "roles": ["user"],
+        },
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(service, api_keys=keys)),
+        base_url="http://test",
+    ) as client:
+        no_auth = await client.post(
+            "/workflows/runs",
+            json={
+                "name": "Private workflow",
+                "task": "Run privately",
+                "agents": [{"id": "worker", "name": "Worker", "instructions": "Work"}],
+            },
+        )
+        owner_headers = {"Authorization": "Bearer owner-key-with-more-than-thirty-two-characters"}
+        other_headers = {"Authorization": "Bearer other-key-with-more-than-thirty-two-characters"}
+        started = await client.post(
+            "/workflows/runs",
+            headers=owner_headers,
+            json={
+                "name": "Private workflow",
+                "task": "Run privately",
+                "agents": [{"id": "worker", "name": "Worker", "instructions": "Work"}],
+            },
+        )
+        assert started.status_code == 202
+        execution_id = started.json()["execution_id"]
+
+        owner_read = await client.get(
+            f"/workflows/runs/{execution_id}", headers=owner_headers
+        )
+        other_read = await client.get(
+            f"/workflows/runs/{execution_id}", headers=other_headers
+        )
+        other_cancel = await client.delete(
+            f"/workflows/runs/{execution_id}", headers=other_headers
+        )
+        owner_history = await client.get(
+            "/workflows/runs", headers=owner_headers
+        )
+        other_history = await client.get(
+            "/workflows/runs", headers=other_headers
+        )
+
+    assert no_auth.status_code == 503
+    assert owner_read.status_code == 200
+    assert other_read.status_code == 404
+    assert other_cancel.status_code == 404
+    assert [item["execution_id"] for item in owner_history.json()] == [execution_id]
+    assert other_history.json() == []
