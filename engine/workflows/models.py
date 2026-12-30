@@ -24,3 +24,15 @@ class WorkflowDefinition:
         ids = [agent.id for agent in self.agents]
         if len(ids) != len(set(ids)):
             raise WorkflowValidationError("Agent IDs must be unique.")
+
+        positions = {agent.id: index for index, agent in enumerate(self.agents)}
+        for index, agent in enumerate(self.agents):
+            if agent.condition is None:
+                continue
+            if self.mode == WorkflowMode.PARALLEL:
+                raise WorkflowValidationError("Conditional agents require sequential workflow mode.")
+            source_index = positions.get(agent.condition.source_agent_id)
+            if source_index is None or source_index >= index:
+                raise WorkflowValidationError(
+                    f"Condition for agent {agent.id!r} must reference an earlier agent."
+                )
