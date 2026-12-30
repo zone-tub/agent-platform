@@ -1092,7 +1092,7 @@ async def test_resume_interrupted_workflow_skips_checkpointed_agents(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_resume_rejects_workflows_with_tools_to_avoid_replaying_side_effects(tmp_path):
+async def test_resume_skips_checkpointed_tool_agents_without_replaying_side_effects(tmp_path):
     from engine.persistence import WorkflowRepository
 
     repository = WorkflowRepository(f"sqlite:///{tmp_path / 'unsafe-resume.db'}")
@@ -1124,9 +1124,14 @@ async def test_resume_rejects_workflows_with_tools_to_avoid_replaying_side_effec
     )
 
     recovery_service = WorkflowExecutionService(RecordingRunner(), repository=repository)
-    with pytest.raises(ValueError, match="tool-calling agents"):
-        await recovery_service.resume(execution_id, owner_id="owner-a")
-    assert recovery_service.get(execution_id).status == "interrupted"
+    assert await recovery_service.resume(execution_id, owner_id="owner-a") is True
+    for _ in range(100):
+        if recovery_service.get(execution_id).status in {"completed", "failed"}:
+            break
+        await asyncio.sleep(0.005)
+    resumed = recovery_service.get(execution_id)
+    assert resumed.status == "completed"
+    assert resumed.results == completed.results
 
 
 @pytest.mark.asyncio
