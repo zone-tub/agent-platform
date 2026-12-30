@@ -1,6 +1,6 @@
 import pytest
 
-from engine.agents import Agent, AgentContext, AgentResult
+from engine.agents import Agent, AgentCondition, AgentContext, AgentResult
 from engine.execution import SequentialExecutor
 from engine.execution.errors import AgentExecutionError, WorkflowValidationError
 
@@ -94,3 +94,44 @@ async def test_sequential_executor_exposes_all_prior_outputs_to_later_agents():
     results = await SequentialExecutor(ContextRunner()).run("Study a topic", agents)
 
     assert results[-1].output == "Final report"
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approved, expected_agents", [(True, ["reviewer", "writer"]), (False, ["reviewer"])])
+async def test_conditional_agent_runs_only_when_prior_output_matches(approved, expected_agents):
+    events = []
+
+    async def collect(event):
+        events.append(event)
+
+    class ReviewRunner:
+        async def run(self, agent, context):
+            if agent.id == "reviewer":
+                return AgentResult(agent.id, {"review": {"approved": approved}})
+            return AgentResult(agent.id, "Published report")
+
+    agents = [
+        Agent("reviewer", "Reviewer", "Review findings"),
+        Agent(
+            "writer",
+            "Writer",
+            "Write the approved report",
+            condition=AgentCondition(
+                source_agent_id="reviewer",
+                field_path="review.approved",
+                equals=True,
+            ),
+        ),
+    ]
+    results = await SequentialExecutor(ReviewRunner(), on_event=collect).run("Review a report", agents)
+
+    assert [result.agent_id for result in results] == expected_agents
+    if approved:
+        assert results[-1].output == "Published report"
+        assert not any(event.name == "agent.skipped" for event in events)
+    else:
+        skipped = [event for event in events if event.name == "agent.skipped"]
+        assert len(skipped) == 1
+        assert skipped[0].agent_id == "writer"
+        assert skipped[0].data["reason"] == "condition_not_met"
