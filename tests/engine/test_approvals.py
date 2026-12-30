@@ -363,6 +363,9 @@ async def test_service_restart_marks_inflight_workflow_interrupted(tmp_path):
     await entered.wait()
     assert first_service.get(execution_id).status == "running"
 
+    still_live_service = WorkflowExecutionService(WaitingRunner(), repository)
+    assert still_live_service.get(execution_id).status == "running"
+
     # Simulate an expired worker lease before constructing the replacement service.
     lease = repository.get_execution_lease(execution_id)
     assert lease is not None
@@ -804,3 +807,52 @@ async def test_approval_manager_can_retrieve_a_request_by_id(tmp_path):
     decision = manager.decide(approval_id, True, decided_by="reviewer")
     assert decision is not None
     assert await waiting is True
+
+
+@pytest.mark.asyncio
+async def test_approval_decision_from_another_manager_process_is_observed_by_waiter(tmp_path):
+    from datetime import datetime, timezone
+
+    from engine.workflows.service import ExecutionSnapshot
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'cross-process-approval.db'}")
+    execution_id = "cross-process-approval"
+    repository.save_execution(
+        ExecutionSnapshot(
+            execution_id=execution_id,
+            workflow_name="Approval workflow",
+            status="running",
+            task="Wait for approval.",
+            started_at=datetime.now(timezone.utc),
+            finished_at=None,
+        ),
+        {"name": "Approval workflow", "agents": []},
+        owner_id="owner",
+    )
+    assert repository.acquire_execution_lease(
+        execution_id, "worker-a", 60
+    ) is True
+
+    worker_manager = ApprovalManager(repository, poll_interval_seconds=0.01)
+    api_manager = ApprovalManager(repository, poll_interval_seconds=0.01)
+    waiting = asyncio.create_task(
+        worker_manager.request(
+            execution_id, "publisher", "publish", {"title": "Report"}
+        )
+    )
+    for _ in range(100):
+        requests = worker_manager.list_for_execution(execution_id)
+        if requests:
+            break
+        await asyncio.sleep(0.005)
+
+    assert len(requests) == 1
+    decision = api_manager.decide(
+        requests[0].approval_id, True, decided_by="remote-reviewer"
+    )
+    assert decision is not None and decision.status == "approved"
+    assert await asyncio.wait_for(waiting, timeout=1) is True
+    assert worker_manager.get(requests[0].approval_id).decided_by == "remote-reviewer"
+
+    repository.release_execution_lease(execution_id, "worker-a")
+    repository.engine.dispose()
