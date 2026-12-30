@@ -19,7 +19,7 @@ The project combines a visual workflow builder with a Python SDK and an extensib
 apps/web/              Visual workflow builder
 services/api/          FastAPI application
 engine/agents/         Agent definitions and runners
-engine/execution/      Sequential and parallel execution strategies
+engine/execution/      Sequential, parallel, and dependency-graph execution strategies
 engine/workflows/      Workflow definitions and execution service
 engine/events/         Runtime events
 engine/providers/      Model provider integrations
@@ -70,7 +70,7 @@ The model provider currently supports OpenAI-compatible chat completion APIs. Th
 
 ## Current engine capabilities
 
-- Sequential and parallel agent execution
+- Sequential, parallel, and dependency-graph agent execution
 - Conditional sequential agents with nested output-field comparisons and skip events
 - OpenAI-compatible model provider abstraction
 - LLM tool-calling loop with structured function schemas
@@ -169,3 +169,36 @@ Example request fragment:
 ```
 
 The condition above reads `reviewer`'s output at `review.approved`. Conditions must reference an earlier agent and are currently supported only in sequential workflows. A missing field is treated as a non-match, so the conditional agent is skipped.
+
+
+## Dependency graph workflows
+
+Use `"mode": "graph"` and each agent's `depends_on` list to describe a directed acyclic workflow. Agents whose dependencies have completed are scheduled concurrently; downstream agents wait until all their dependencies finish. The runtime returns results in the order agents were declared in the request, regardless of execution order.
+
+For example, a writer can depend on two independent agents:
+
+```json
+{
+  "mode": "graph",
+  "agents": [
+    {
+      "id": "writer",
+      "name": "Writer",
+      "instructions": "Combine both outputs.",
+      "depends_on": ["research", "analysis"]
+    },
+    {
+      "id": "research",
+      "name": "Researcher",
+      "instructions": "Gather source material."
+    },
+    {
+      "id": "analysis",
+      "name": "Analyst",
+      "instructions": "Analyze the topic."
+    }
+  ]
+}
+```
+
+Graph dependencies may reference agents declared later in the request. Unknown dependencies, self-dependencies, duplicate dependencies, and cycles are rejected before execution. Graph-mode agents receive the outputs of completed dependencies in `context.state["agent_outputs"]`. Conditions are also supported in graph mode when their source agent is listed in `depends_on`.
