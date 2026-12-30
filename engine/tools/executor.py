@@ -89,6 +89,11 @@ class ToolExecutor:
             )
 
         approval_id = approval_result if tool.requires_approval and isinstance(approval_result, str) else None
+        if tool.requires_approval and invocation_repository is not None and approval_id is None:
+            raise ToolApprovalDenied(
+                "Durable invocation persistence requires an approval handler to return "
+                "the exact approved approval ID."
+            )
         invocation = None
         if tool.supports_idempotency and invocation_repository is None:
             raise ValueError(
