@@ -15,21 +15,19 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "workflow_tool_invocations",
-        sa.Column("attempt_count", sa.Integer(), nullable=False, server_default="0"),
-    )
-    op.create_check_constraint(
-        "ck_workflow_tool_invocation_attempt_count",
-        "workflow_tool_invocations",
-        "attempt_count >= 0",
-    )
+    with op.batch_alter_table("workflow_tool_invocations") as batch_op:
+        batch_op.add_column(
+            sa.Column("attempt_count", sa.Integer(), nullable=False, server_default="0")
+        )
+        batch_op.create_check_constraint(
+            "ck_workflow_tool_invocation_attempt_count",
+            "attempt_count >= 0",
+        )
 
 
 def downgrade() -> None:
-    op.drop_constraint(
-        "ck_workflow_tool_invocation_attempt_count",
-        "workflow_tool_invocations",
-        type_="check",
-    )
-    op.drop_column("workflow_tool_invocations", "attempt_count")
+    with op.batch_alter_table("workflow_tool_invocations") as batch_op:
+        batch_op.drop_constraint(
+            "ck_workflow_tool_invocation_attempt_count", type_="check"
+        )
+        batch_op.drop_column("attempt_count")
