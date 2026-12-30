@@ -462,7 +462,7 @@ class WorkflowRepository:
             raise ValueError("ttl_seconds must be positive.")
         timestamp = now or datetime.now(timezone.utc)
         with self.sessions.begin() as session:
-            execution = session.get(WorkflowExecutionRecord, execution_id)
+            execution = session.get(WorkflowExecutionRecord, execution_id, with_for_update=True)
             if execution is None or execution.status not in (
                 "queued", "running", "waiting_for_approval"
             ):
@@ -792,7 +792,7 @@ class WorkflowRepository:
     def _validate_execution_lease(
         self, session, execution_id: str, worker_id: str, timestamp: datetime
     ) -> None:
-        lease = session.get(WorkflowExecutionLeaseRecord, execution_id)
+        lease = session.get(WorkflowExecutionLeaseRecord, execution_id, with_for_update=True)
         expires_at = (
             lease.expires_at.replace(tzinfo=timezone.utc)
             if lease is not None and lease.expires_at.tzinfo is None
@@ -826,7 +826,7 @@ class WorkflowRepository:
                 self._validate_execution_lease(
                     session, record.execution_id, lease_worker_id, timestamp
                 )
-                execution = session.get(WorkflowExecutionRecord, record.execution_id)
+                execution = session.get(WorkflowExecutionRecord, record.execution_id, with_for_update=True)
                 if execution is None or execution.status not in ("queued", "running", "waiting_for_approval"):
                     raise ValueError("Execution is not active for this tool invocation.")
             record.status = "running"
