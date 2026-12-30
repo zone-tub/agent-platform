@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
@@ -16,6 +18,8 @@ class ApprovalRequest:
     created_at: datetime
     resolved_at: datetime | None = None
     decided_by: str | None = None
+    call_index: int | None = None
+    arguments_fingerprint: str | None = None
 
 
 @dataclass(slots=True)
@@ -41,6 +45,7 @@ class ApprovalManager:
         tool_name: str,
         arguments: dict[str, Any],
         *,
+        call_index: int | None = None,
         on_created: Callable[[ApprovalRequest], Awaitable[None]] | None = None,
     ) -> bool:
         approval_id = str(uuid4())
@@ -53,6 +58,8 @@ class ApprovalManager:
             arguments=dict(arguments),
             status="pending",
             created_at=datetime.now(timezone.utc),
+            call_index=call_index,
+            arguments_fingerprint=hashlib.sha256(json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")).hexdigest(),
         )
         self._requests[approval_id] = _PendingApproval(request, future)
         self._by_execution.setdefault(execution_id, []).append(approval_id)
@@ -74,6 +81,8 @@ class ApprovalManager:
                     status="cancelled",
                     created_at=request.created_at,
                     resolved_at=datetime.now(timezone.utc),
+                    call_index=request.call_index,
+                    arguments_fingerprint=request.arguments_fingerprint,
                 )
                 if self.repository is not None:
                     self.repository.save_approval(pending.request)
@@ -97,6 +106,8 @@ class ApprovalManager:
             created_at=record["created_at"],
             resolved_at=record["resolved_at"],
             decided_by=record.get("decided_by"),
+            call_index=record.get("call_index"),
+            arguments_fingerprint=record.get("arguments_fingerprint"),
         )
 
     def list_for_execution(self, execution_id: str) -> tuple[ApprovalRequest, ...]:
@@ -140,6 +151,8 @@ class ApprovalManager:
             created_at=pending.request.created_at,
             resolved_at=datetime.now(timezone.utc),
             decided_by=decided_by,
+            call_index=pending.request.call_index,
+            arguments_fingerprint=pending.request.arguments_fingerprint,
         )
         pending.request = updated
         if self.repository is not None:
