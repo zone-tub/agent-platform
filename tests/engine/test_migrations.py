@@ -14,7 +14,7 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
     engine = create_engine(database_url)
     try:
         inspector = inspect(engine)
-        assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints", "workflow_tool_invocations", "workflow_agent_transcripts"}.issubset(
+        assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints", "workflow_tool_invocations", "workflow_agent_transcripts", "workflow_execution_leases"}.issubset(
             set(inspector.get_table_names())
         )
         execution_columns = {item["name"] for item in inspector.get_columns("workflow_executions")}
@@ -70,7 +70,7 @@ def test_initial_migration_can_be_downgraded(tmp_path):
 
     engine = create_engine(database_url)
     try:
-        assert not {"workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints", "workflow_tool_invocations", "workflow_agent_transcripts"}.intersection(
+        assert not {"workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals", "api_keys", "api_key_events", "workflow_definition_versions", "workflow_agent_checkpoints", "workflow_tool_invocations", "workflow_agent_transcripts", "workflow_execution_leases"}.intersection(
             set(inspect(engine).get_table_names())
         )
     finally:
@@ -169,3 +169,38 @@ def test_legacy_workflow_version_ownership_is_backfilled_only_when_unambiguous(t
         assert ambiguous_owner is None
     finally:
         engine.dispose()
+
+
+def test_execution_lease_is_exclusive_renewable_and_reclaimable(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    from engine.persistence import WorkflowRepository
+
+    database_url = f"sqlite:///{tmp_path / 'execution-leases.db'}"
+    first = WorkflowRepository(database_url)
+    second = WorkflowRepository(database_url)
+    now = datetime.now(timezone.utc)
+
+    assert first.acquire_execution_lease("run-1", "worker-a", 30, now) is True
+    assert second.acquire_execution_lease("run-1", "worker-b", 30, now) is False
+    assert first.renew_execution_lease("run-1", "worker-a", 30, now + timedelta(seconds=10)) is True
+    lease = first.get_execution_lease("run-1")
+    assert lease is not None
+    assert lease["worker_id"] == "worker-a"
+    assert lease["expires_at"] == now + timedelta(seconds=40)
+
+    assert second.release_execution_lease("run-1", "worker-b") is False
+    assert first.release_execution_lease("run-1", "worker-a") is True
+    assert second.acquire_execution_lease("run-1", "worker-b", 30, now) is True
+    assert second.get_execution_lease("run-1")["worker_id"] == "worker-b"
+
+    assert first.acquire_execution_lease(
+        "run-2", "worker-a", 30, now
+    ) is True
+    assert second.acquire_execution_lease(
+        "run-2", "worker-b", 30, now + timedelta(seconds=31)
+    ) is True
+    assert first.renew_execution_lease("run-2", "worker-a", 30) is False
+
+    first.engine.dispose()
+    second.engine.dispose()
