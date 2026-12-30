@@ -144,3 +144,109 @@ def test_tool_argument_fingerprint_is_canonical():
         {"b": 2, "a": 1}
     )
     assert arguments_fingerprint({"a": 1}) != arguments_fingerprint({"a": "1"})
+
+
+@pytest.mark.asyncio
+async def test_idempotent_tool_retries_running_invocation_with_same_key(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'idempotent-running.db'}")
+    arguments = {"document_id": "doc-9"}
+    key = invocation_idempotency_key("execution-1", "publisher", 0)
+    prepared = repository.prepare_tool_invocation(
+        "execution-1", "publisher", 0, "publish",
+        arguments_fingerprint(arguments), idempotency_key=key,
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+    received_keys = []
+
+    def publish(document_id, request_key):
+        received_keys.append(request_key)
+        return {"published": document_id}
+
+    registry = ToolRegistry()
+    registry.register(Tool(
+        "publish", "Publish a document.", publish,
+        supports_idempotency=True,
+        idempotency_key_parameter="request_key",
+    ))
+    executor = ToolExecutor(registry, ToolPermissions(frozenset({"publish"})))
+
+    result = await executor.execute(
+        agent_id="publisher",
+        call=ToolCall("publish", arguments),
+        invocation_repository=repository,
+        execution_id="execution-1",
+        call_index=0,
+    )
+
+    record = repository.get_tool_invocation(prepared["invocation_id"])
+    assert result.output == {"published": "doc-9"}
+    assert received_keys == [key]
+    assert record["status"] == "succeeded"
+    assert record["attempt_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_idempotent_tool_retries_failed_invocation_with_same_key(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'idempotent-failed.db'}")
+    arguments = {"order_id": "order-4"}
+    key = invocation_idempotency_key("execution-2", "checkout", 0)
+    prepared = repository.prepare_tool_invocation(
+        "execution-2", "checkout", 0, "charge",
+        arguments_fingerprint(arguments), idempotency_key=key,
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+    repository.fail_tool_invocation(prepared["invocation_id"], "connection lost")
+    received_keys = []
+
+    def charge(order_id, idempotency_key):
+        received_keys.append(idempotency_key)
+        return {"order": order_id, "charged": True}
+
+    registry = ToolRegistry()
+    registry.register(Tool(
+        "charge", "Charge an order.", charge,
+        supports_idempotency=True,
+        idempotency_key_parameter="idempotency_key",
+    ))
+    executor = ToolExecutor(registry, ToolPermissions(frozenset({"charge"})))
+
+    result = await executor.execute(
+        agent_id="checkout",
+        call=ToolCall("charge", arguments),
+        invocation_repository=repository,
+        execution_id="execution-2",
+        call_index=0,
+    )
+
+    record = repository.get_tool_invocation(prepared["invocation_id"])
+    assert result.output == {"order": "order-4", "charged": True}
+    assert received_keys == [key]
+    assert record["status"] == "succeeded"
+    assert record["attempt_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_idempotent_tool_requires_persistence_and_reserves_key_argument(tmp_path):
+    registry = ToolRegistry()
+    registry.register(Tool(
+        "publish", "Publish.", lambda request_key: "done",
+        supports_idempotency=True,
+        idempotency_key_parameter="request_key",
+    ))
+    executor = ToolExecutor(registry, ToolPermissions(frozenset({"publish"})))
+
+    with pytest.raises(ValueError, match="requires durable invocation persistence"):
+        await executor.execute(
+            agent_id="publisher", call=ToolCall("publish", {})
+        )
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'reserved-key.db'}")
+    with pytest.raises(ValueError, match="reserved idempotency parameter"):
+        await executor.execute(
+            agent_id="publisher",
+            call=ToolCall("publish", {"request_key": "attacker-controlled"}),
+            invocation_repository=repository,
+            execution_id="execution-3",
+            call_index=0,
+        )
+    assert repository.list_tool_invocations("execution-3", "publisher") == ()
