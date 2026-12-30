@@ -543,7 +543,7 @@ async def test_stale_worker_cannot_start_a_prepared_tool_invocation(tmp_path):
     registry = ToolRegistry()
     registry.register(tool)
     executor = ToolExecutor(registry, ToolPermissions(frozenset({"perform"})))
-    with pytest.raises(ValueError, match="worker lease is not valid"):
+    with pytest.raises(ToolInvocationRecoveryError, match="worker lease is not valid"):
         await executor.execute(
             agent_id="worker",
             call=ToolCall("perform", {"value": 1}),
