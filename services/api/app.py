@@ -103,7 +103,10 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
                 "task": item["task"],
                 "started_at": item["started_at"].isoformat(),
                 "finished_at": item["finished_at"].isoformat() if item["finished_at"] else None,
-                "results": item["results"],
+                "results": [
+                    {key: value for key, value in result.items() if key != "usage" or value is not None}
+                    for result in item["results"]
+                ],
                 "error": item["error"],
             }
             for item in service.list_executions(limit)
@@ -125,7 +128,7 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
             "started_at": snapshot.started_at.isoformat(),
             "finished_at": snapshot.finished_at.isoformat() if snapshot.finished_at else None,
             "results": [
-                {"agent_id": result.agent_id, "output": result.output, "usage": result.usage}
+                {**{"agent_id": result.agent_id, "output": result.output}, **({"usage": result.usage} if result.usage is not None else {})}
                 for result in snapshot.results
             ],
             "error": snapshot.error,
