@@ -94,6 +94,7 @@ async def test_api_event_stream_uses_sse_frame_delimiters():
     execution_id = await service.start(
         WorkflowDefinition("SSE", (Agent("writer", "Writer", "Write"),)),
         "Write a short note",
+        owner_id="runtime-user",
     )
     async with AsyncClient(
         transport=ASGITransport(app=create_app(service, api_keys=TEST_API_KEYS)), base_url="http://test", headers={"Authorization": f"Bearer {TEST_API_KEY}"}
