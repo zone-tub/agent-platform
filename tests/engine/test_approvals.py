@@ -160,6 +160,7 @@ async def test_approval_api_requires_token_and_exposes_pending_decisions():
 
     assert decided.status_code == 200
     assert decided.json()["status"] == "approved"
+    assert decided.json()["decided_by"] == "reviewer-1"
 
 
 
@@ -209,7 +210,33 @@ async def test_approval_decision_survives_manager_recreation(tmp_path):
     restored = recreated_manager.list_for_execution("persisted-run")
     assert len(restored) == 1
     assert restored[0].status == "approved"
+    assert restored[0].decided_by is None
     assert restored[0].arguments == {"title": "Report"}
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_approval_decision_persists_authenticated_actor(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'approval-actor.db'}")
+    manager = ApprovalManager(repository)
+    waiting = asyncio.create_task(
+        manager.request("actor-run", "publisher", "publish", {"title": "Report"})
+    )
+    for _ in range(100):
+        requests = manager.list_for_execution("actor-run")
+        if requests:
+            break
+        await asyncio.sleep(0)
+
+    decided = manager.decide(
+        requests[0].approval_id, True, decided_by="release-manager-7"
+    )
+    assert decided is not None
+    assert decided.decided_by == "release-manager-7"
+    assert await waiting is True
+
+    restored = ApprovalManager(repository).list_for_execution("actor-run")
+    assert restored[0].decided_by == "release-manager-7"
     repository.engine.dispose()
 
 
