@@ -327,13 +327,16 @@ def create_app(
             raise HTTPException(status_code=404, detail="Pending approval not found or already decided.")
         require_execution_owner(service, target.execution_id, principal)
         require_tool_approval_role(principal, target.tool_name)
-        approval = await service.decide_approval(approval_id, request.approved)
+        approval = await service.decide_approval(
+            approval_id, request.approved, decided_by=principal["subject"]
+        )
         if approval is None:
             raise HTTPException(status_code=404, detail="Pending approval not found or already decided.")
         return {
             "approval_id": approval.approval_id,
             "execution_id": approval.execution_id,
             "status": approval.status,
+            "decided_by": approval.decided_by,
             "resolved_at": approval.resolved_at.isoformat() if approval.resolved_at else None,
         }
 
