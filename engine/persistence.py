@@ -491,6 +491,22 @@ class WorkflowRepository:
                 "created_at": record.created_at,
             }
 
+    def list_agent_transcript_attempts(
+        self, execution_id: str, agent_id: str
+    ) -> tuple[int, ...]:
+        """List durable transcript attempts in ascending order."""
+        with self.sessions() as session:
+            attempts = session.scalars(
+                select(WorkflowAgentTranscriptRecord.attempt_index)
+                .where(
+                    WorkflowAgentTranscriptRecord.execution_id == execution_id,
+                    WorkflowAgentTranscriptRecord.agent_id == agent_id,
+                )
+                .distinct()
+                .order_by(WorkflowAgentTranscriptRecord.attempt_index)
+            ).all()
+            return tuple(attempts)
+
     def list_agent_transcript(
         self, execution_id: str, agent_id: str, attempt_index: int
     ) -> tuple[dict[str, Any], ...]:
