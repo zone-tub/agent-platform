@@ -111,6 +111,13 @@ class ApprovalManager:
             if item in self._requests
         )
 
+    def get(self, approval_id: str) -> ApprovalRequest | None:
+        if self.repository is not None:
+            record = self.repository.get_approval(approval_id)
+            return self._from_record(record) if record is not None else None
+        pending = self._requests.get(approval_id)
+        return pending.request if pending is not None else None
+
     def has_pending(self, execution_id: str) -> bool:
         return any(
             request.status == "pending"
