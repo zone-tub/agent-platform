@@ -86,7 +86,7 @@ class WorkflowExecutionService:
             task=data["task"],
             started_at=data["started_at"],
             finished_at=data["finished_at"],
-            results=tuple(AgentResult(item["agent_id"], item["output"]) for item in data["results"]),
+            results=tuple(AgentResult(item["agent_id"], item["output"], item.get("usage")) for item in data["results"]),
             error=data["error"],
         )
 
