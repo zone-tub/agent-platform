@@ -25,6 +25,7 @@ class AgentRequest(BaseModel):
     max_retries: int = Field(default=0, ge=0)
     timeout_seconds: float | None = Field(default=None, gt=0)
     condition: AgentConditionRequest | None = None
+    depends_on: list[str] = Field(default_factory=list)
 
 
 class WorkflowRunRequest(BaseModel):
@@ -60,6 +61,7 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
                     instructions=item.instructions,
                     model=item.model,
                     tools=tuple(item.tools),
+                    depends_on=tuple(item.depends_on),
                     max_retries=item.max_retries,
                     timeout_seconds=item.timeout_seconds,
                     condition=(
