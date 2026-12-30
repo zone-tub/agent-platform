@@ -44,6 +44,7 @@ class AgentContext:
 class AgentResult:
     agent_id: str
     output: Any
+    usage: dict[str, int] | None = None
 
 
 class AgentRunner(Protocol):
