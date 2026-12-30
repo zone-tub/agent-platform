@@ -69,6 +69,8 @@ class SequentialExecutor:
 
                 results.append(result)
                 context.state[agent.id] = result.output
+                outputs = context.state.setdefault("agent_outputs", {})
+                outputs[agent.id] = result.output
                 context.state["previous_output"] = result.output
                 await self._emit("agent.completed", workflow_id, agent.id)
 
