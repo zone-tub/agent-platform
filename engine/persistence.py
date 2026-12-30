@@ -23,11 +23,21 @@ class WorkflowDefinitionRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class WorkflowDefinitionVersionRecord(Base):
+    __tablename__ = "workflow_definition_versions"
+
+    name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    definition_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class WorkflowExecutionRecord(Base):
     __tablename__ = "workflow_executions"
 
     execution_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     workflow_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    workflow_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     owner_id: Mapped[str | None] = mapped_column(String(255), index=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     task: Mapped[str] = mapped_column(Text, nullable=False)
@@ -236,43 +246,47 @@ class WorkflowRepository:
                 for item in records
             ]
 
-    def save_definition(self, name: str, definition: dict[str, Any], updated_at: datetime) -> None:
+    def save_definition(self, name: str, definition: dict[str, Any], updated_at: datetime) -> int:
+        serialized = json.dumps(definition)
         with self.sessions.begin() as session:
+            latest = session.scalar(
+                select(WorkflowDefinitionVersionRecord.version)
+                .where(WorkflowDefinitionVersionRecord.name == name)
+                .order_by(WorkflowDefinitionVersionRecord.version.desc())
+                .limit(1)
+            )
+            version = (latest or 0) + 1
+            session.add(WorkflowDefinitionVersionRecord(
+                name=name, version=version, definition_json=serialized, created_at=updated_at
+            ))
             record = session.get(WorkflowDefinitionRecord, name)
             if record is None:
-                record = WorkflowDefinitionRecord(
-                    name=name,
-                    definition_json=json.dumps(definition),
-                    updated_at=updated_at,
-                )
-                session.add(record)
+                session.add(WorkflowDefinitionRecord(
+                    name=name, definition_json=serialized, updated_at=updated_at
+                ))
             else:
-                record.definition_json = json.dumps(definition)
+                record.definition_json = serialized
                 record.updated_at = updated_at
+            return version
+
+    def get_definition_version(self, name: str, version: int) -> dict[str, Any] | None:
+        with self.sessions() as session:
+            record = session.get(WorkflowDefinitionVersionRecord, (name, version))
+            return json.loads(record.definition_json) if record is not None else None
+
+    def list_definition_versions(self, name: str) -> list[dict[str, Any]]:
+        with self.sessions() as session:
+            records = session.scalars(
+                select(WorkflowDefinitionVersionRecord)
+                .where(WorkflowDefinitionVersionRecord.name == name)
+                .order_by(WorkflowDefinitionVersionRecord.version.desc())
+            ).all()
+            return [
+                {"name": item.name, "version": item.version, "created_at": item.created_at}
+                for item in records
+            ]
 
     def save_execution(self, snapshot: Any, definition: dict[str, Any], owner_id: str | None = None) -> None:
-        with self.sessions.begin() as session:
-            record = session.get(WorkflowExecutionRecord, snapshot.execution_id)
-            values = {
-                "workflow_name": snapshot.workflow_name,
-                "owner_id": owner_id if owner_id is not None else (record.owner_id if record is not None else None),
-                "status": snapshot.status,
-                "task": snapshot.task,
-                "started_at": snapshot.started_at,
-                "finished_at": snapshot.finished_at,
-                "definition_json": json.dumps(definition),
-                "results_json": json.dumps(
-                    [{"agent_id": item.agent_id, "output": item.output, "usage": item.usage} for item in snapshot.results],
-                    default=str,
-                ),
-                "error": snapshot.error,
-            }
-            if record is None:
-                session.add(WorkflowExecutionRecord(execution_id=snapshot.execution_id, **values))
-            else:
-                for key, value in values.items():
-                    setattr(record, key, value)
-
     def save_approval(self, approval: Any) -> None:
         with self.sessions.begin() as session:
             record = session.get(ToolApprovalRecord, approval.approval_id)
@@ -363,6 +377,7 @@ class WorkflowRepository:
             return {
                 "execution_id": record.execution_id,
                 "workflow_name": record.workflow_name,
+                "workflow_version": record.workflow_version,
                 "owner_id": record.owner_id,
                 "status": record.status,
                 "task": record.task,
@@ -385,6 +400,7 @@ class WorkflowRepository:
                 {
                     "execution_id": item.execution_id,
                     "workflow_name": item.workflow_name,
+                    "workflow_version": item.workflow_version,
                     "owner_id": item.owner_id,
                     "status": item.status,
                     "task": item.task,
