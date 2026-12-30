@@ -2,7 +2,7 @@
 
 An open-source platform for building, orchestrating, and deploying collaborative AI agents.
 
-The project combines a visual workflow builder with a Python SDK and an extensible agent runtime.
+The project provides a Python workflow engine, a FastAPI interface, and an extensible agent runtime.
 
 ## Project principles
 
@@ -16,16 +16,17 @@ The project combines a visual workflow builder with a Python SDK and an extensib
 ## Repository layout
 
 ```text
-apps/web/              Visual workflow builder
-services/api/          FastAPI application
+.github/workflows/     GitHub Actions test workflow
+alembic/               Database migrations
 engine/agents/         Agent definitions and runners
 engine/execution/      Sequential, parallel, and dependency-graph execution strategies
 engine/workflows/      Workflow definitions and execution service
 engine/events/         Runtime events
 engine/providers/      Model provider integrations
 engine/tools/          Tool registry, permissions, and execution
+services/api/          FastAPI application
+examples/              Runnable API examples
 tests/                 Automated tests
-docs/                  Architecture and contributor docs
 ```
 
 ## Development
@@ -53,6 +54,15 @@ Install the project and development dependencies:
 ```bash
 python -m pip install -e ".[dev]"
 ```
+
+Configure at least one API key before calling protected endpoints. The server accepts a JSON object mapping each key (minimum 32 characters) to a subject and roles:
+
+```powershell
+$env:AGENT_PLATFORM_API_KEYS = '{"replace-with-a-long-random-key":{"subject":"local-user","roles":["user"]}}'
+$env:AGENT_PLATFORM_CLIENT_API_KEY = "replace-with-a-long-random-key"
+```
+
+Use the same key as the bearer token in API requests. Keep both values out of source control. The example client reads `AGENT_PLATFORM_CLIENT_API_KEY` and sends it as an Authorization header.
 
 Run the API:
 
