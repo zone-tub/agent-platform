@@ -1,0 +1,168 @@
+import json
+import os
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import DateTime, Integer, String, Text, create_engine, select
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+
+from engine.agents.base import AgentResult
+from engine.events import RuntimeEvent
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class WorkflowDefinitionRecord(Base):
+    __tablename__ = "workflow_definitions"
+
+    name: Mapped[str] = mapped_column(String(255), primary_key=True)
+    definition_json: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WorkflowExecutionRecord(Base):
+    __tablename__ = "workflow_executions"
+
+    execution_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    workflow_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    task: Mapped[str] = mapped_column(Text, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    definition_json: Mapped[str] = mapped_column(Text, nullable=False)
+    results_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class WorkflowEventRecord(Base):
+    __tablename__ = "workflow_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    execution_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    workflow_id: Mapped[str | None] = mapped_column(String(36))
+    agent_id: Mapped[str | None] = mapped_column(String(255))
+    data_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+
+
+class WorkflowRepository:
+    """SQLAlchemy-backed persistence for workflow definitions, runs, and events."""
+
+    def __init__(self, database_url: str | None = None):
+        url = database_url or os.getenv("AGENT_PLATFORM_DATABASE_URL", "sqlite:///./agent_platform.db")
+        options: dict[str, Any] = {"pool_pre_ping": True}
+        if url.startswith("sqlite"):
+            options["connect_args"] = {"check_same_thread": False}
+        self.engine = create_engine(url, **options)
+        self.sessions = sessionmaker(self.engine, expire_on_commit=False)
+        Base.metadata.create_all(self.engine)
+
+    def save_definition(self, name: str, definition: dict[str, Any], updated_at: datetime) -> None:
+        with self.sessions.begin() as session:
+            record = session.get(WorkflowDefinitionRecord, name)
+            if record is None:
+                record = WorkflowDefinitionRecord(
+                    name=name,
+                    definition_json=json.dumps(definition),
+                    updated_at=updated_at,
+                )
+                session.add(record)
+            else:
+                record.definition_json = json.dumps(definition)
+                record.updated_at = updated_at
+
+    def save_execution(self, snapshot: Any, definition: dict[str, Any]) -> None:
+        with self.sessions.begin() as session:
+            record = session.get(WorkflowExecutionRecord, snapshot.execution_id)
+            values = {
+                "workflow_name": snapshot.workflow_name,
+                "status": snapshot.status,
+                "task": snapshot.task,
+                "started_at": snapshot.started_at,
+                "finished_at": snapshot.finished_at,
+                "definition_json": json.dumps(definition),
+                "results_json": json.dumps(
+                    [{"agent_id": item.agent_id, "output": item.output} for item in snapshot.results],
+                    default=str,
+                ),
+                "error": snapshot.error,
+            }
+            if record is None:
+                session.add(WorkflowExecutionRecord(execution_id=snapshot.execution_id, **values))
+            else:
+                for key, value in values.items():
+                    setattr(record, key, value)
+
+    def save_event(self, execution_id: str, event: RuntimeEvent) -> None:
+        with self.sessions.begin() as session:
+            session.add(
+                WorkflowEventRecord(
+                    execution_id=execution_id,
+                    name=event.name,
+                    timestamp=event.timestamp,
+                    workflow_id=event.workflow_id,
+                    agent_id=event.agent_id,
+                    data_json=json.dumps(event.data, default=str),
+                )
+            )
+
+    def get_execution(self, execution_id: str) -> dict[str, Any] | None:
+        with self.sessions() as session:
+            record = session.get(WorkflowExecutionRecord, execution_id)
+            if record is None:
+                return None
+            return {
+                "execution_id": record.execution_id,
+                "workflow_name": record.workflow_name,
+                "status": record.status,
+                "task": record.task,
+                "started_at": record.started_at,
+                "finished_at": record.finished_at,
+                "results": json.loads(record.results_json),
+                "error": record.error,
+                "definition": json.loads(record.definition_json),
+            }
+
+    def list_executions(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self.sessions() as session:
+            records = session.scalars(
+                select(WorkflowExecutionRecord).order_by(WorkflowExecutionRecord.started_at.desc()).limit(limit)
+            ).all()
+            return [
+                {
+                    "execution_id": item.execution_id,
+                    "workflow_name": item.workflow_name,
+                    "status": item.status,
+                    "task": item.task,
+                    "started_at": item.started_at,
+                    "finished_at": item.finished_at,
+                    "results": json.loads(item.results_json),
+                    "error": item.error,
+                }
+                for item in records
+            ]
+
+    def get_events(self, execution_id: str, after: int = 0) -> tuple[RuntimeEvent, ...] | None:
+        with self.sessions() as session:
+            exists = session.get(WorkflowExecutionRecord, execution_id)
+            if exists is None:
+                return None
+            records = session.scalars(
+                select(WorkflowEventRecord)
+                .where(WorkflowEventRecord.execution_id == execution_id)
+                .order_by(WorkflowEventRecord.id)
+                .offset(after)
+            ).all()
+            return tuple(
+                RuntimeEvent(
+                    name=item.name,
+                    timestamp=item.timestamp,
+                    workflow_id=item.workflow_id,
+                    agent_id=item.agent_id,
+                    data=json.loads(item.data_json),
+                )
+                for item in records
+            )
