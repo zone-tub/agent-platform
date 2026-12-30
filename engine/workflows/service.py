@@ -172,7 +172,7 @@ class WorkflowExecutionService:
         )
 
     async def resume(self, execution_id: str, *, owner_id: str | None = None) -> bool:
-        """Resume an interrupted workflow that has no external tool side effects."""
+        """Resume an interrupted workflow only after strict recovery validation."""
         if execution_id in self._executions:
             return False
         persisted = self.repository.get_execution(execution_id)
@@ -423,16 +423,30 @@ class WorkflowExecutionService:
             )
             self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
         except Exception as exc:
-            record.snapshot = ExecutionSnapshot(
-                execution_id=current.execution_id,
-                workflow_name=current.workflow_name,
-                workflow_version=current.workflow_version,
-                status="failed",
-                task=task,
-                started_at=current.started_at,
-                finished_at=datetime.now(timezone.utc),
-                error=str(exc),
-            )
+            recovery_error = exc if isinstance(exc, ToolTranscriptRecoveryError) else exc.__cause__
+            if isinstance(recovery_error, ToolTranscriptRecoveryError):
+                record.snapshot = ExecutionSnapshot(
+                    execution_id=current.execution_id,
+                    workflow_name=current.workflow_name,
+                    workflow_version=current.workflow_version,
+                    status="interrupted",
+                    task=task,
+                    started_at=current.started_at,
+                    finished_at=None,
+                    results=current.results,
+                    error=str(recovery_error),
+                )
+            else:
+                record.snapshot = ExecutionSnapshot(
+                    execution_id=current.execution_id,
+                    workflow_name=current.workflow_name,
+                    workflow_version=current.workflow_version,
+                    status="failed",
+                    task=task,
+                    started_at=current.started_at,
+                    finished_at=datetime.now(timezone.utc),
+                    error=str(exc),
+                )
             self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
         finally:
             for queue in tuple(record.subscribers):
