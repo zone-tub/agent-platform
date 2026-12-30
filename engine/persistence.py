@@ -113,16 +113,23 @@ class WorkflowRepository:
     def list_api_keys(self) -> list[dict[str, Any]]:
         with self.sessions() as session:
             records = session.scalars(select(ApiKeyRecord).order_by(ApiKeyRecord.created_at)).all()
+
+            def as_utc(value: datetime | None) -> datetime | None:
+                if value is not None and value.tzinfo is None:
+                    # SQLite does not preserve timezone metadata for DateTime columns.
+                    return value.replace(tzinfo=timezone.utc)
+                return value.astimezone(timezone.utc) if value is not None else None
+
             return [
                 {
                     "key_id": item.key_id,
                     "token_digest": item.token_digest,
                     "principal": {"subject": item.subject, "roles": json.loads(item.roles_json)},
-                    "not_before": item.not_before,
-                    "expires_at": item.expires_at,
+                    "not_before": as_utc(item.not_before),
+                    "expires_at": as_utc(item.expires_at),
                     "revoked": item.revoked,
                     "managed": item.managed,
-                    "created_at": item.created_at,
+                    "created_at": as_utc(item.created_at),
                 }
                 for item in records
             ]
