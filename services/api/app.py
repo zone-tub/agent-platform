@@ -162,6 +162,13 @@ def create_app(
         record = key_records[key_id]
         if record["not_before"] is not None and record["expires_at"] is not None and record["not_before"] >= record["expires_at"]:
             raise ValueError("API key not_before must be earlier than expires_at.")
+    repository = workflow_service.repository if workflow_service is not None else None
+    if repository is not None:
+        for record in key_records.values():
+            repository.save_api_key(record)
+        persisted_records = repository.list_api_keys()
+        key_records = {record["key_id"]: record for record in persisted_records}
+    application.state.api_key_repository = repository
     application.state.api_key_records = key_records
 
     configured_tool_roles = tool_approval_roles
@@ -272,7 +279,7 @@ def create_app(
             raise HTTPException(status_code=422, detail="not_before must be earlier than expires_at.")
         token = secrets.token_urlsafe(48)
         key_id = uuid.uuid4().hex[:16]
-        application.state.api_key_records[key_id] = {
+        record = {
             "key_id": key_id,
             "token_digest": hashlib.sha256(token.encode("utf-8")).hexdigest(),
             "principal": {"subject": request.subject.strip(), "roles": request.roles},
@@ -281,6 +288,9 @@ def create_app(
             "revoked": False,
             "managed": True,
         }
+        application.state.api_key_records[key_id] = record
+        if application.state.api_key_repository is not None:
+            application.state.api_key_repository.save_api_key(record)
         return {
             "key_id": key_id,
             "api_key": token,
@@ -301,6 +311,8 @@ def create_app(
         if record is None:
             raise HTTPException(status_code=404, detail="API key not found.")
         record["revoked"] = True
+        if application.state.api_key_repository is not None:
+            application.state.api_key_repository.revoke_api_key(key_id)
         return {"key_id": key_id, "revoked": True}
 
     @application.post("/workflows/runs", tags=["workflows"], status_code=202)
