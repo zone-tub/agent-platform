@@ -52,6 +52,11 @@ class LLMRunner:
             message,
         )
 
+    @staticmethod
+    def _arguments_fingerprint(arguments: dict[str, Any]) -> str:
+        from engine.tools.executor import arguments_fingerprint
+        return arguments_fingerprint(arguments)
+
     async def _restore_tool_transcript(
         self,
         agent: Agent,
@@ -122,6 +127,44 @@ class LLMRunner:
                         ):
                             raise RuntimeError(
                                 "Saved transcript tool results are out of order; refusing replay."
+                            )
+                        invocation = repository.get_tool_invocation_at_position(
+                            execution_id, agent.id, call_index
+                        )
+                        if invocation is None:
+                            raise RuntimeError(
+                                "Saved transcript contains a tool result without a durable invocation."
+                            )
+                        if (
+                            invocation["tool_name"] != tool_name
+                            or invocation["arguments_fingerprint"]
+                            != self._arguments_fingerprint(arguments)
+                            or invocation["status"] != "succeeded"
+                        ):
+                            raise RuntimeError(
+                                "Saved tool result does not match a succeeded durable invocation."
+                            )
+                        tool = next(item for item in available if item.name == tool_name)
+                        if tool.requires_approval:
+                            approval = repository.get_approval(
+                                invocation.get("approval_id")
+                            ) if invocation.get("approval_id") else None
+                            if approval is None or (
+                                approval["status"] != "approved"
+                                or approval["execution_id"] != execution_id
+                                or approval["agent_id"] != agent.id
+                                or approval["call_index"] != call_index
+                                or approval["tool_name"] != tool_name
+                                or approval["arguments_fingerprint"]
+                                != invocation["arguments_fingerprint"]
+                            ):
+                                raise RuntimeError(
+                                    "Saved tool result has no matching approved authorization."
+                                )
+                        expected_content = json.dumps(invocation["output"], default=str)
+                        if next_message.get("content") != expected_content:
+                            raise RuntimeError(
+                                "Saved tool result content differs from the durable invocation output."
                             )
                         messages.append(next_message)
                         cursor += 1
