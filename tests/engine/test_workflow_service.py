@@ -1381,3 +1381,67 @@ async def test_service_rejects_unsafe_tool_resume_without_changing_interrupted_s
 
     assert service.get(execution_id).status == "interrupted"
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_service_keeps_execution_interrupted_when_replay_input_mismatches(tmp_path):
+    from engine.agents.llm_runner import LLMRunner
+    from engine.persistence import WorkflowRepository
+    from engine.providers.base import ProviderResponse
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'service-mismatch.db'}")
+    task = "Current saved task."
+    definition = WorkflowDefinition(
+        name="Transcript mismatch",
+        agents=(Agent("worker", "Worker", "Perform.", tools=("perform",)),),
+    )
+    execution_id = "service-mismatch"
+    snapshot = ExecutionSnapshot(
+        execution_id=execution_id,
+        workflow_name=definition.name,
+        status="interrupted",
+        task=task,
+        started_at=datetime.now(timezone.utc),
+        finished_at=None,
+    )
+    repository.save_execution(
+        snapshot,
+        WorkflowExecutionService._definition_data(definition),
+        owner_id="owner-1",
+    )
+    repository.append_agent_transcript_message(
+        execution_id,
+        "worker",
+        0,
+        0,
+        {"role": "user", "content": "A different historical task."},
+    )
+
+    class Provider:
+        async def complete(self, **kwargs):
+            return ProviderResponse(content="Must not run.")
+
+    registry = ToolRegistry()
+    registry.register(Tool("perform", "Perform.", lambda: "done"))
+    permissions = ToolPermissions(frozenset({"perform"}))
+    runner = LLMRunner(
+        Provider(),
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    service = WorkflowExecutionService(runner, repository)
+
+    assert await service.resume(execution_id, owner_id="owner-1") is True
+    for _ in range(100):
+        current = service.get(execution_id)
+        if current.status == "interrupted":
+            break
+        await asyncio.sleep(0)
+
+    current = service.get(execution_id)
+    assert current.status == "interrupted"
+    assert "does not match the current agent input" in current.error
+    repository.engine.dispose()
