@@ -80,6 +80,7 @@ class ToolExecutor:
         invocation_repository=None,
         execution_id: str | None = None,
         call_index: int | None = None,
+        lease_worker_id: str | None = None,
     ) -> ToolResult:
         if not self.permissions.allows(call.tool_name):
             raise ToolPermissionError(
@@ -228,13 +229,25 @@ class ToolExecutor:
                         f"Tool invocation {invocation['invocation_id']} is older than the "
                         "registered idempotency retention window and cannot be retried safely."
                     )
-                invocation = invocation_repository.retry_tool_invocation(
-                    invocation["invocation_id"]
-                )
+                try:
+                    invocation = invocation_repository.retry_tool_invocation(
+                        invocation["invocation_id"],
+                        lease_worker_id=lease_worker_id,
+                    )
+                except ValueError as exc:
+                    if "worker lease" in str(exc).lower():
+                        raise ToolInvocationRecoveryError(str(exc)) from exc
+                    raise
             elif invocation["status"] == "prepared":
-                invocation = invocation_repository.mark_tool_invocation_running(
-                    invocation["invocation_id"]
-                )
+                try:
+                    invocation = invocation_repository.mark_tool_invocation_running(
+                        invocation["invocation_id"],
+                        lease_worker_id=lease_worker_id,
+                    )
+                except ValueError as exc:
+                    if "worker lease" in str(exc).lower():
+                        raise ToolInvocationRecoveryError(str(exc)) from exc
+                    raise
 
         handler_arguments = dict(call.arguments)
         if tool.supports_idempotency:

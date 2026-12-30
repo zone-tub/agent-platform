@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, Integer, String, Text, UniqueConstraint, create_engine, select, update, delete
+from sqlalchemy import CheckConstraint, DateTime, Integer, String, Text, UniqueConstraint, create_engine, select, update, delete, exists
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -367,8 +367,19 @@ class WorkflowRepository:
                 for item in records
             ]
 
-    def save_execution(self, snapshot: Any, definition: dict[str, Any], owner_id: str | None = None) -> None:
+    def save_execution(
+        self,
+        snapshot: Any,
+        definition: dict[str, Any],
+        owner_id: str | None = None,
+        *,
+        lease_worker_id: str | None = None,
+    ) -> None:
         with self.sessions.begin() as session:
+            if lease_worker_id is not None:
+                self._validate_execution_lease(
+                    session, snapshot.execution_id, lease_worker_id, datetime.now(timezone.utc)
+                )
             record = session.get(WorkflowExecutionRecord, snapshot.execution_id)
             values = {
                 "workflow_name": snapshot.workflow_name,
@@ -451,6 +462,11 @@ class WorkflowRepository:
             raise ValueError("ttl_seconds must be positive.")
         timestamp = now or datetime.now(timezone.utc)
         with self.sessions.begin() as session:
+            execution = session.get(WorkflowExecutionRecord, execution_id, with_for_update=True)
+            if execution is None or execution.status not in (
+                "queued", "running", "waiting_for_approval"
+            ):
+                return False
             result = session.execute(
                 update(WorkflowExecutionLeaseRecord)
                 .where(
@@ -493,7 +509,12 @@ class WorkflowRepository:
             }
 
     def save_agent_checkpoint(
-        self, execution_id: str, result: AgentResult, completed_at: datetime | None = None
+        self,
+        execution_id: str,
+        result: AgentResult,
+        completed_at: datetime | None = None,
+        *,
+        lease_worker_id: str | None = None,
     ) -> None:
         """Persist one successful agent result as a durable workflow checkpoint."""
         timestamp = completed_at or datetime.now(timezone.utc)
@@ -503,6 +524,10 @@ class WorkflowRepository:
             "completed_at": timestamp,
         }
         with self.sessions.begin() as session:
+            if lease_worker_id is not None:
+                self._validate_execution_lease(
+                    session, execution_id, lease_worker_id, timestamp
+                )
             record = session.get(
                 WorkflowAgentCheckpointRecord, (execution_id, result.agent_id)
             )
@@ -764,10 +789,33 @@ class WorkflowRepository:
             session.flush()
             return self._tool_invocation_data(record)
 
+    def _validate_execution_lease(
+        self, session, execution_id: str, worker_id: str, timestamp: datetime
+    ) -> None:
+        session.get(WorkflowExecutionRecord, execution_id, with_for_update=True)
+        lease = session.get(WorkflowExecutionLeaseRecord, execution_id, with_for_update=True)
+        expires_at = (
+            lease.expires_at.replace(tzinfo=timezone.utc)
+            if lease is not None and lease.expires_at.tzinfo is None
+            else lease.expires_at.astimezone(timezone.utc)
+            if lease is not None else None
+        )
+        if (
+            lease is None
+            or lease.worker_id != worker_id
+            or expires_at <= timestamp
+        ):
+            raise ValueError("Execution worker lease is not valid for this tool invocation.")
+
     def mark_tool_invocation_running(
-        self, invocation_id: str, started_at: datetime | None = None
+        self,
+        invocation_id: str,
+        started_at: datetime | None = None,
+        *,
+        lease_worker_id: str | None = None,
     ) -> dict[str, Any]:
         with self.sessions.begin() as session:
+            timestamp = started_at or datetime.now(timezone.utc)
             record = session.get(WorkflowToolInvocationRecord, invocation_id)
             if record is None:
                 raise KeyError(f"Unknown tool invocation {invocation_id!r}.")
@@ -775,17 +823,29 @@ class WorkflowRepository:
                 raise ValueError(
                     f"Cannot start tool invocation from status {record.status!r}."
                 )
+            if lease_worker_id is not None:
+                self._validate_execution_lease(
+                    session, record.execution_id, lease_worker_id, timestamp
+                )
+                execution = session.get(WorkflowExecutionRecord, record.execution_id, with_for_update=True)
+                if execution is None or execution.status not in ("queued", "running", "waiting_for_approval"):
+                    raise ValueError("Execution is not active for this tool invocation.")
             record.status = "running"
             record.attempt_count += 1
-            record.started_at = started_at or datetime.now(timezone.utc)
+            record.started_at = timestamp
             session.flush()
             return self._tool_invocation_data(record)
 
     def retry_tool_invocation(
-        self, invocation_id: str, started_at: datetime | None = None
+        self,
+        invocation_id: str,
+        started_at: datetime | None = None,
+        *,
+        lease_worker_id: str | None = None,
     ) -> dict[str, Any]:
         """Record another attempt using the same registered idempotency contract."""
         with self.sessions.begin() as session:
+            timestamp = started_at or datetime.now(timezone.utc)
             record = session.get(WorkflowToolInvocationRecord, invocation_id)
             if record is None:
                 raise KeyError(f"Unknown tool invocation {invocation_id!r}.")
@@ -797,9 +857,13 @@ class WorkflowRepository:
                 raise ValueError(
                     "A tool invocation without an idempotency key cannot be retried."
                 )
+            if lease_worker_id is not None:
+                self._validate_execution_lease(
+                    session, record.execution_id, lease_worker_id, timestamp
+                )
             record.status = "running"
             record.attempt_count += 1
-            record.started_at = started_at or datetime.now(timezone.utc)
+            record.started_at = timestamp
             record.finished_at = None
             record.error = None
             session.flush()
@@ -948,7 +1012,7 @@ class WorkflowRepository:
             )
 
     def interrupt_incomplete_executions(self) -> int:
-        """Mark runs left active by a previous process as interrupted."""
+        """Interrupt only active executions with no live worker lease."""
         with self.sessions.begin() as session:
             records = session.scalars(
                 select(WorkflowExecutionRecord).where(
@@ -958,16 +1022,43 @@ class WorkflowRepository:
                 )
             ).all()
             now = datetime.now(timezone.utc)
+            interrupted = 0
             for record in records:
+                session.get(WorkflowExecutionRecord, record.execution_id, with_for_update=True)
+                lease = session.get(
+                    WorkflowExecutionLeaseRecord,
+                    record.execution_id,
+                    with_for_update=True,
+                )
+                if lease is not None:
+                    expires_at = (
+                        lease.expires_at.replace(tzinfo=timezone.utc)
+                        if lease.expires_at.tzinfo is None
+                        else lease.expires_at.astimezone(timezone.utc)
+                    )
+                    if expires_at > now:
+                        continue
                 record.status = "interrupted"
                 record.finished_at = now
-                record.error = "Execution interrupted by service restart."
-            return len(records)
+                record.error = "Execution interrupted because its worker lease expired or was missing."
+                interrupted += 1
+            return interrupted
 
     def interrupt_pending_approvals(self) -> int:
         with self.sessions.begin() as session:
+            active_execution = exists(
+                select(WorkflowExecutionRecord.execution_id).where(
+                    WorkflowExecutionRecord.execution_id == ToolApprovalRecord.execution_id,
+                    WorkflowExecutionRecord.status.in_(
+                        ("queued", "running", "waiting_for_approval")
+                    ),
+                )
+            )
             records = session.scalars(
-                select(ToolApprovalRecord).where(ToolApprovalRecord.status == "pending")
+                select(ToolApprovalRecord).where(
+                    ToolApprovalRecord.status == "pending",
+                    ~active_execution,
+                )
             ).all()
             now = datetime.now(timezone.utc)
             for record in records:
@@ -975,8 +1066,59 @@ class WorkflowRepository:
                 record.resolved_at = now
             return len(records)
 
-    def save_event(self, execution_id: str, event: RuntimeEvent) -> None:
+    def resolve_approval(
+        self,
+        approval_id: str,
+        approved: bool,
+        decided_by: str | None = None,
+        resolved_at: datetime | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Atomically resolve a pending approval from any API process."""
+        if not isinstance(approved, bool):
+            raise ValueError("approved must be a boolean.")
+        timestamp = resolved_at or datetime.now(timezone.utc)
+        status = status or ("approved" if approved else "rejected")
+        if status not in {"approved", "rejected", "cancelled"}:
+            raise ValueError("Unsupported approval resolution status.")
         with self.sessions.begin() as session:
+            result = session.execute(
+                update(ToolApprovalRecord)
+                .where(
+                    ToolApprovalRecord.approval_id == approval_id,
+                    ToolApprovalRecord.status == "pending",
+                )
+                .values(
+                    status=status,
+                    resolved_at=timestamp,
+                    decided_by=decided_by,
+                )
+            )
+            if result.rowcount != 1:
+                return None
+            item = session.get(ToolApprovalRecord, approval_id)
+            return {
+                "approval_id": item.approval_id,
+                "execution_id": item.execution_id,
+                "agent_id": item.agent_id,
+                "tool_name": item.tool_name,
+                "arguments": json.loads(item.arguments_json),
+                "status": item.status,
+                "created_at": item.created_at,
+                "resolved_at": item.resolved_at,
+                "decided_by": item.decided_by,
+                "call_index": item.call_index,
+                "arguments_fingerprint": item.arguments_fingerprint,
+            }
+
+    def save_event(
+        self, execution_id: str, event: RuntimeEvent, *, lease_worker_id: str | None = None
+    ) -> None:
+        with self.sessions.begin() as session:
+            if lease_worker_id is not None:
+                self._validate_execution_lease(
+                    session, execution_id, lease_worker_id, event.timestamp
+                )
             session.add(
                 WorkflowEventRecord(
                     execution_id=execution_id,

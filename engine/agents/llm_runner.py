@@ -383,6 +383,7 @@ class LLMRunner:
                                 invocation_repository=repository,
                                 execution_id=execution_id,
                                 call_index=call_index,
+                                lease_worker_id=context.state.get("execution_lease_worker_id"),
                             )
                         except (ToolInvocationRecoveryError, ToolApprovalDenied, ValueError) as exc:
                             raise ToolTranscriptRecoveryError(
@@ -536,6 +537,7 @@ class LLMRunner:
                     ),
                     execution_id=context.state.get("execution_id"),
                     call_index=call_index,
+                    lease_worker_id=context.state.get("execution_lease_worker_id"),
                 )
                 call_index += 1
                 tool_message = {

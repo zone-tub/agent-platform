@@ -10,7 +10,7 @@ from engine.execution import GraphExecutor, ParallelExecutor, SequentialExecutor
 from engine.workflows.models import WorkflowDefinition, WorkflowMode
 from engine.persistence import WorkflowRepository
 from engine.tools.approvals import ApprovalManager, ApprovalRequest
-from engine.tools.executor import arguments_fingerprint
+from engine.tools.executor import ToolInvocationRecoveryError, arguments_fingerprint
 from engine.agents.llm_runner import ToolTranscriptRecoveryError
 
 
@@ -36,6 +36,8 @@ class _Execution:
     definition_data: dict[str, Any] = field(default_factory=dict)
     owner_id: str | None = None
     resume_tool_agents: frozenset[str] = frozenset()
+    lease_worker_id: str | None = None
+    lease_lost: bool = False
 
 
 class _ConcurrencyLimitedRunner:
@@ -49,6 +51,7 @@ class _ConcurrencyLimitedRunner:
         invocation_repository,
         execution_id: str,
         resume_tool_agents: frozenset[str] = frozenset(),
+        lease_worker_id: str | None = None,
     ):
         self.runner = runner
         self.semaphore = asyncio.Semaphore(limit)
@@ -58,6 +61,7 @@ class _ConcurrencyLimitedRunner:
         self.invocation_repository = invocation_repository
         self.execution_id = execution_id
         self.resume_tool_agents = resume_tool_agents
+        self.lease_worker_id = lease_worker_id
 
     async def run(self, agent, context):
         async with self.global_semaphore:
@@ -65,6 +69,7 @@ class _ConcurrencyLimitedRunner:
                 context.state["approval_handler"] = self.approval_handler
                 context.state["tool_invocation_repository"] = self.invocation_repository
                 context.state["execution_id"] = self.execution_id
+                context.state["execution_lease_worker_id"] = self.lease_worker_id
                 if agent.id in self.resume_tool_agents:
                     context.state["resume_tool_transcript"] = True
                     context.state["resume_agent_attempt"] = 0
@@ -83,12 +88,21 @@ class WorkflowExecutionService:
         *,
         max_concurrent_agents: int = 50,
         approval_manager: ApprovalManager | None = None,
+        lease_ttl_seconds: float = 60.0,
+        lease_heartbeat_interval_seconds: float = 10.0,
     ):
         if isinstance(max_concurrent_agents, bool) or not isinstance(max_concurrent_agents, int) or max_concurrent_agents < 1:
             raise ValueError("max_concurrent_agents must be a positive integer.")
         self.runner = runner
+        if lease_ttl_seconds <= 0 or lease_heartbeat_interval_seconds <= 0:
+            raise ValueError("Execution lease timings must be positive.")
+        if lease_heartbeat_interval_seconds >= lease_ttl_seconds:
+            raise ValueError("Lease heartbeat interval must be shorter than lease TTL.")
         self.repository = repository or WorkflowRepository()
-        # A new service process cannot resume asyncio tasks from the old process.
+        self.worker_id = str(uuid4())
+        self.lease_ttl_seconds = lease_ttl_seconds
+        self.lease_heartbeat_interval_seconds = lease_heartbeat_interval_seconds
+        # A new service only interrupts executions whose worker lease is absent or expired.
         self.repository.interrupt_incomplete_executions()
         self.max_concurrent_agents = max_concurrent_agents
         self.approval_manager = approval_manager or ApprovalManager(self.repository)
@@ -175,6 +189,8 @@ class WorkflowExecutionService:
         """Resume an interrupted workflow only after strict recovery validation."""
         if execution_id in self._executions:
             return False
+        self.repository.interrupt_incomplete_executions()
+        self.repository.interrupt_pending_approvals()
         persisted = self.repository.get_execution(execution_id)
         if persisted is None or persisted["owner_id"] != owner_id:
             return False
@@ -219,18 +235,30 @@ class WorkflowExecutionService:
             finished_at=None,
             results=checkpoint_results,
         )
+        if not self.repository.acquire_execution_lease(
+            execution_id, self.worker_id, self.lease_ttl_seconds
+        ):
+            return False
         record = _Execution(
             snapshot=snapshot,
             definition_data=definition_data,
             owner_id=persisted["owner_id"],
             resume_tool_agents=frozenset(resume_tool_agents),
+            lease_worker_id=self.worker_id,
         )
-        self._executions[execution_id] = record
-        self.repository.save_execution(snapshot, definition_data, persisted["owner_id"])
-        record.task_handle = asyncio.create_task(
-            self._run(record, definition, persisted["task"]),
-            name=f"workflow-resume-{execution_id}",
-        )
+        try:
+            self.repository.save_execution(
+                snapshot, definition_data, persisted["owner_id"], lease_worker_id=self.worker_id
+            )
+            self._executions[execution_id] = record
+            record.task_handle = asyncio.create_task(
+                self._run(record, definition, persisted["task"]),
+                name=f"workflow-resume-{execution_id}",
+            )
+        except Exception:
+            self.repository.release_execution_lease(execution_id, self.worker_id)
+            self._executions.pop(execution_id, None)
+            raise
         return True
 
     async def start(self, definition: WorkflowDefinition, task: str, *, owner_id: str | None = None) -> str:
@@ -254,20 +282,67 @@ class WorkflowExecutionService:
             status=snapshot.status, task=snapshot.task, started_at=snapshot.started_at,
             finished_at=snapshot.finished_at, workflow_version=version,
         )
-        record = _Execution(snapshot=snapshot, definition_data=definition_data, owner_id=owner_id)
-        self._executions[execution_id] = record
-        self.repository.save_execution(snapshot, definition_data, owner_id)
-        record.task_handle = asyncio.create_task(
-            self._run(record, definition, task),
-            name=f"workflow-{execution_id}",
+        if not self.repository.acquire_execution_lease(
+            execution_id, self.worker_id, self.lease_ttl_seconds
+        ):
+            raise RuntimeError("Could not acquire the new workflow execution lease.")
+        record = _Execution(
+            snapshot=snapshot,
+            definition_data=definition_data,
+            owner_id=owner_id,
+            lease_worker_id=self.worker_id,
         )
+        try:
+            self.repository.save_execution(
+                snapshot, definition_data, owner_id, lease_worker_id=self.worker_id
+            )
+            self._executions[execution_id] = record
+            record.task_handle = asyncio.create_task(
+                self._run(record, definition, task),
+                name=f"workflow-{execution_id}",
+            )
+        except Exception:
+            self.repository.release_execution_lease(execution_id, self.worker_id)
+            self._executions.pop(execution_id, None)
+            raise
         return execution_id
 
     async def _publish(self, record: _Execution, event: RuntimeEvent) -> None:
         record.events.append(event)
-        self.repository.save_event(record.snapshot.execution_id, event)
+        self.repository.save_event(
+            record.snapshot.execution_id, event, lease_worker_id=record.lease_worker_id
+        )
         for queue in tuple(record.subscribers):
             await queue.put(event)
+
+    async def _heartbeat_execution_lease(self, record: _Execution) -> None:
+        if record.lease_worker_id is None:
+            return
+        while True:
+            await asyncio.sleep(self.lease_heartbeat_interval_seconds)
+            try:
+                renewed = self.repository.renew_execution_lease(
+                    record.snapshot.execution_id,
+                    record.lease_worker_id,
+                    self.lease_ttl_seconds,
+                )
+            except Exception:
+                renewed = False
+            if renewed:
+                continue
+            persisted = self.repository.get_execution(record.snapshot.execution_id)
+            lease = self.repository.get_execution_lease(record.snapshot.execution_id)
+            if (
+                persisted is not None
+                and persisted["status"] in {"completed", "failed", "cancelled", "timed_out"}
+                and lease is not None
+                and lease["worker_id"] == record.lease_worker_id
+            ):
+                return
+            record.lease_lost = True
+            if record.task_handle is not None and not record.task_handle.done():
+                record.task_handle.cancel()
+            return
 
     async def _run(
         self,
@@ -275,6 +350,37 @@ class WorkflowExecutionService:
         definition: WorkflowDefinition,
         task: str,
     ) -> None:
+        if (
+            record.lease_worker_id is None
+            or not self.repository.renew_execution_lease(
+                record.snapshot.execution_id,
+                record.lease_worker_id,
+                self.lease_ttl_seconds,
+            )
+        ):
+            record.lease_lost = True
+            record.snapshot = ExecutionSnapshot(
+                execution_id=record.snapshot.execution_id,
+                workflow_name=record.snapshot.workflow_name,
+                workflow_version=record.snapshot.workflow_version,
+                status="interrupted",
+                task=task,
+                started_at=record.snapshot.started_at,
+                finished_at=None,
+                results=record.snapshot.results,
+                error="Worker lease was lost before execution could start.",
+            )
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    record.snapshot.execution_id, record.lease_worker_id
+                )
+            for queue in tuple(record.subscribers):
+                await queue.put(None)
+            return
+        heartbeat_task = asyncio.create_task(
+            self._heartbeat_execution_lease(record),
+            name=f"workflow-lease-heartbeat-{record.snapshot.execution_id}",
+        )
         current = record.snapshot
         record.snapshot = ExecutionSnapshot(
             execution_id=current.execution_id,
@@ -285,7 +391,41 @@ class WorkflowExecutionService:
             started_at=current.started_at,
             finished_at=None,
         )
-        self.repository.save_execution(record.snapshot, record.definition_data, record.owner_id)
+        try:
+            self.repository.save_execution(
+                record.snapshot, record.definition_data, record.owner_id,
+                lease_worker_id=record.lease_worker_id,
+            )
+        except Exception as exc:
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    current.execution_id, record.lease_worker_id
+                )
+            if not isinstance(exc, ValueError) or "worker lease" not in str(exc).lower():
+                raise
+            record.lease_lost = True
+            record.snapshot = ExecutionSnapshot(
+                execution_id=current.execution_id,
+                workflow_name=current.workflow_name,
+                workflow_version=current.workflow_version,
+                status="interrupted",
+                task=task,
+                started_at=current.started_at,
+                finished_at=None,
+                results=current.results,
+                error=str(exc),
+            )
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    current.execution_id, record.lease_worker_id
+                )
+            for queue in tuple(record.subscribers):
+                await queue.put(None)
+            return
 
         async def on_event(event: RuntimeEvent) -> None:
             await self._publish(record, event)
@@ -310,7 +450,10 @@ class WorkflowExecutionService:
                 results=active.results,
                 error=active.error,
             )
-            self.repository.save_execution(record.snapshot, record.definition_data, record.owner_id)
+            self.repository.save_execution(
+                record.snapshot, record.definition_data, record.owner_id,
+                lease_worker_id=record.lease_worker_id,
+            )
             await self._publish(
                 record,
                 RuntimeEvent(
@@ -330,9 +473,48 @@ class WorkflowExecutionService:
                 call_index=call_index,
                 on_created=on_approval_created,
             )
+            fingerprint = arguments_fingerprint(arguments)
+            resolved_matches = [
+                item for item in self.approval_manager.list_for_execution(current.execution_id)
+                if item.agent_id == agent_id
+                and item.tool_name == tool_name
+                and item.call_index == call_index
+                and item.arguments_fingerprint == fingerprint
+                and item.status in {"approved", "rejected"}
+            ]
+            if len(resolved_matches) == 1 and record.snapshot.status == "waiting_for_approval":
+                active = record.snapshot
+                if not self.approval_manager.has_pending(current.execution_id):
+                    record.snapshot = ExecutionSnapshot(
+                        execution_id=active.execution_id,
+                        workflow_name=active.workflow_name,
+                        workflow_version=active.workflow_version,
+                        status="running",
+                        task=active.task,
+                        started_at=active.started_at,
+                        finished_at=None,
+                        results=active.results,
+                    )
+                    self.repository.save_execution(
+                        record.snapshot, record.definition_data, record.owner_id,
+                        lease_worker_id=record.lease_worker_id,
+                    )
+                await self._publish(
+                    record,
+                    RuntimeEvent(
+                        name="tool.approval.resolved",
+                        workflow_id=current.execution_id,
+                        agent_id=agent_id,
+                        data={
+                            "approval_id": resolved_matches[0].approval_id,
+                            "tool_name": tool_name,
+                            "decision": resolved_matches[0].status,
+                            "decided_by": resolved_matches[0].decided_by,
+                        },
+                    ),
+                )
             if not approved or call_index is None:
                 return approved
-            fingerprint = arguments_fingerprint(arguments)
             matching = [
                 item for item in self.approval_manager.list_for_execution(current.execution_id)
                 if item.agent_id == agent_id and item.tool_name == tool_name
@@ -350,11 +532,12 @@ class WorkflowExecutionService:
             self._global_semaphore,
             approval_handler,
             lambda result: self.repository.save_agent_checkpoint(
-                current.execution_id, result
+                current.execution_id, result, lease_worker_id=record.lease_worker_id
             ),
             self.repository,
             current.execution_id,
             record.resume_tool_agents,
+            record.lease_worker_id,
         )
         try:
             execution = executor_type(limited_runner, on_event).run(
@@ -375,7 +558,10 @@ class WorkflowExecutionService:
                 finished_at=datetime.now(timezone.utc),
                 results=tuple(results),
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+            self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
         except asyncio.TimeoutError:
             timeout_message = f"Workflow timed out after {definition.timeout_seconds} seconds."
             await self._publish(
@@ -396,20 +582,34 @@ class WorkflowExecutionService:
                 finished_at=datetime.now(timezone.utc),
                 error=timeout_message,
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+            self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
         except asyncio.CancelledError:
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
                 workflow_version=current.workflow_version,
-                status="cancelled",
+                status="interrupted" if record.lease_lost else "cancelled",
                 task=task,
                 started_at=current.started_at,
-                finished_at=datetime.now(timezone.utc),
+                finished_at=None if record.lease_lost else datetime.now(timezone.utc),
+                results=current.results,
+                error=(
+                    "Worker execution lease was lost; execution stopped to prevent concurrent work."
+                    if record.lease_lost else None
+                ),
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+            if not record.lease_lost:
+                self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
             raise
         except ToolTranscriptRecoveryError as exc:
+            lease_lost = "worker lease" in str(exc).lower()
+            record.lease_lost = record.lease_lost or lease_lost
             record.snapshot = ExecutionSnapshot(
                 execution_id=current.execution_id,
                 workflow_name=current.workflow_name,
@@ -421,10 +621,25 @@ class WorkflowExecutionService:
                 results=current.results,
                 error=str(exc),
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+            if not lease_lost:
+                self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
         except Exception as exc:
-            recovery_error = exc if isinstance(exc, ToolTranscriptRecoveryError) else exc.__cause__
-            if isinstance(recovery_error, ToolTranscriptRecoveryError):
+            recovery_error = (
+                exc
+                if isinstance(exc, (ToolTranscriptRecoveryError, ToolInvocationRecoveryError, ValueError))
+                else exc.__cause__
+            )
+            lease_error = (
+                recovery_error
+                if isinstance(recovery_error, (ToolTranscriptRecoveryError, ToolInvocationRecoveryError, ValueError))
+                and "worker lease" in str(recovery_error).lower()
+                else None
+            )
+            if isinstance(recovery_error, ToolTranscriptRecoveryError) or lease_error is not None:
+                record.lease_lost = record.lease_lost or lease_error is not None
                 record.snapshot = ExecutionSnapshot(
                     execution_id=current.execution_id,
                     workflow_name=current.workflow_name,
@@ -435,6 +650,11 @@ class WorkflowExecutionService:
                     finished_at=None,
                     results=current.results,
                     error=str(recovery_error),
+                )
+                if lease_error is None:
+                    self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
                 )
             else:
                 record.snapshot = ExecutionSnapshot(
@@ -447,8 +667,17 @@ class WorkflowExecutionService:
                     finished_at=datetime.now(timezone.utc),
                     error=str(exc),
                 )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+                self.repository.save_execution(
+                    record.snapshot, self._definition_data(definition), record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
         finally:
+            heartbeat_task.cancel()
+            await asyncio.gather(heartbeat_task, return_exceptions=True)
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    current.execution_id, record.lease_worker_id
+                )
             for queue in tuple(record.subscribers):
                 await queue.put(None)
 
@@ -510,12 +739,26 @@ class WorkflowExecutionService:
     async def decide_approval(
         self, approval_id: str, approved: bool, *, decided_by: str | None = None
     ) -> ApprovalRequest | None:
+        pending = self.approval_manager.get(approval_id)
+        if pending is None:
+            return None
+        snapshot = self.get(pending.execution_id)
+        lease = self.repository.get_execution_lease(pending.execution_id)
+        if (
+            snapshot is None
+            or snapshot.status not in {"queued", "running", "waiting_for_approval"}
+            or lease is None
+            or lease["expires_at"] <= datetime.now(timezone.utc)
+        ):
+            return None
+        record = self._executions.get(pending.execution_id)
+        if record is not None and lease["worker_id"] != record.lease_worker_id:
+            return None
         request = self.approval_manager.decide(
             approval_id, approved, decided_by=decided_by
         )
         if request is None:
             return None
-        record = self._executions.get(request.execution_id)
         if record is not None:
             await self._publish(
                 record,
@@ -539,7 +782,10 @@ class WorkflowExecutionService:
                     results=active.results,
                     error=active.error,
                 )
-                self.repository.save_execution(record.snapshot, record.definition_data, record.owner_id)
+                self.repository.save_execution(
+                record.snapshot, record.definition_data, record.owner_id,
+                lease_worker_id=record.lease_worker_id,
+            )
         return request
 
     def list_executions(self, limit: int = 50, *, owner_id: str | None = None) -> list[dict[str, Any]]:
@@ -551,6 +797,35 @@ class WorkflowExecutionService:
             return False
         if record.task_handle.done():
             return False
+        if (
+            record.lease_worker_id is None
+            or not self.repository.renew_execution_lease(
+                execution_id, record.lease_worker_id, self.lease_ttl_seconds
+            )
+        ):
+            record.lease_lost = True
         record.task_handle.cancel()
         await asyncio.gather(record.task_handle, return_exceptions=True)
+        if record.snapshot.status in {"queued", "running", "waiting_for_approval"}:
+            active = record.snapshot
+            record.snapshot = ExecutionSnapshot(
+                execution_id=active.execution_id,
+                workflow_name=active.workflow_name,
+                workflow_version=active.workflow_version,
+                status="interrupted" if record.lease_lost else "cancelled",
+                task=active.task,
+                started_at=active.started_at,
+                finished_at=None if record.lease_lost else datetime.now(timezone.utc),
+                results=active.results,
+                error="Worker lease was lost during cancellation." if record.lease_lost else None,
+            )
+            if not record.lease_lost:
+                self.repository.save_execution(
+                    record.snapshot, record.definition_data, record.owner_id,
+                    lease_worker_id=record.lease_worker_id,
+                )
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    execution_id, record.lease_worker_id
+                )
         return True
