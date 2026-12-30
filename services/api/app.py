@@ -475,7 +475,7 @@ def create_app(
             execution_id = await service.start(definition, request.task, owner_id=principal["subject"])
         except (ValueError, WorkflowValidationError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"execution_id": execution_id, "status": "queued"}
+        return {"execution_id": execution_id, "status": "queued", "workflow_version": service.get(execution_id).workflow_version}
 
     @application.get("/workflows/runs", tags=["workflows"])
     async def list_workflows(
@@ -492,6 +492,7 @@ def create_app(
             {
                 "execution_id": item["execution_id"],
                 "workflow_name": item["workflow_name"],
+                "workflow_version": item["workflow_version"],
                 "status": item["status"],
                 "task": item["task"],
                 "started_at": item["started_at"].isoformat(),
@@ -519,6 +520,8 @@ def create_app(
         return {
             "execution_id": snapshot.execution_id,
             "workflow_name": snapshot.workflow_name,
+            "workflow_version": snapshot.workflow_version,
+            "definition": service.definition_for_execution(execution_id),
             "status": snapshot.status,
             "task": snapshot.task,
             "started_at": snapshot.started_at.isoformat(),
