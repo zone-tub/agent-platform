@@ -71,12 +71,13 @@ class ToolExecutor:
                 raise ToolApprovalDenied(
                     f"Tool {call.tool_name!r} requires approval, but no approval handler is configured."
                 )
-            approved = await handler(
+            approval_result = await handler(
                 agent_id,
                 call.tool_name,
                 call.arguments,
+                call_index,
             )
-            if not approved:
+            if not approval_result:
                 raise ToolApprovalDenied(
                     f"Execution of {call.tool_name!r} was not approved."
                 )
@@ -87,6 +88,7 @@ class ToolExecutor:
                 f"{tool.idempotency_key_parameter!r}."
             )
 
+        approval_id = approval_result if tool.requires_approval and isinstance(approval_result, str) else None
         invocation = None
         if tool.supports_idempotency and invocation_repository is None:
             raise ValueError(
@@ -107,6 +109,7 @@ class ToolExecutor:
                 idempotency_key=invocation_idempotency_key(
                     execution_id, agent_id, call_index
                 ),
+                approval_id=approval_id,
             )
             if invocation["status"] == "succeeded":
                 return ToolResult(
