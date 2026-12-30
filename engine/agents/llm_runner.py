@@ -50,6 +50,19 @@ class LLMRunner:
         if agent.tools and not available:
             raise PermissionError(f"Agent {agent.id!r} has no permitted registered tools.")
         if not available:
+            if hasattr(self.provider, "complete"):
+                response = await self.provider.complete(
+                    model=model,
+                    system_prompt=agent.instructions,
+                    messages=messages,
+                )
+                if response.content is None:
+                    raise RuntimeError("Provider returned no text response.")
+                return AgentResult(
+                    agent_id=agent.id,
+                    output=response.content,
+                    usage=self._usage_dict(getattr(response, "usage", None)),
+                )
             output = await self.provider.generate(
                 model=model,
                 system_prompt=agent.instructions,
@@ -61,6 +74,7 @@ class LLMRunner:
             raise RuntimeError("The configured model provider does not support tool calling.")
 
         schemas = [self._tool_schema(tool) for tool in available]
+        usage_totals: dict[str, int] = {}
         for _ in range(self.max_tool_rounds + 1):
             response = await self.provider.complete(
                 model=model,
@@ -68,10 +82,15 @@ class LLMRunner:
                 messages=messages,
                 tools=schemas,
             )
+            self._accumulate_usage(usage_totals, getattr(response, "usage", None))
             if not response.tool_calls:
                 if response.content is None:
                     raise RuntimeError("Provider returned neither text nor tool calls.")
-                return AgentResult(agent_id=agent.id, output=response.content)
+                return AgentResult(
+                    agent_id=agent.id,
+                    output=response.content,
+                    usage=self._finalize_usage(usage_totals),
+                )
 
             assistant_message: dict[str, Any] = {
                 "role": "assistant",
@@ -105,6 +124,36 @@ class LLMRunner:
         raise RuntimeError(
             f"Agent {agent.id!r} exceeded the maximum of {self.max_tool_rounds} tool rounds."
         )
+
+    @staticmethod
+    def _usage_dict(usage) -> dict[str, int] | None:
+        if usage is None:
+            return None
+        values = {
+            key: getattr(usage, key, None)
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+        }
+        clean = {
+            key: value for key, value in values.items()
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0
+        }
+        if "total_tokens" not in clean and {
+            "prompt_tokens", "completion_tokens"
+        }.issubset(clean):
+            clean["total_tokens"] = clean["prompt_tokens"] + clean["completion_tokens"]
+        return clean or None
+
+    @classmethod
+    def _accumulate_usage(cls, totals: dict[str, int], usage) -> None:
+        values = cls._usage_dict(usage)
+        if values is None:
+            return
+        for key, value in values.items():
+            totals[key] = totals.get(key, 0) + value
+
+    @staticmethod
+    def _finalize_usage(totals: dict[str, int]) -> dict[str, int] | None:
+        return totals or None
 
     def _available_tools(self, agent: Agent):
         if not agent.tools:
