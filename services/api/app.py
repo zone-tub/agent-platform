@@ -131,6 +131,24 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
             "error": snapshot.error,
         }
 
+    @application.get("/workflows/runs/{execution_id}/events/history", tags=["workflows"])
+    async def get_workflow_event_history(execution_id: str) -> list[dict[str, Any]]:
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        if service.get(execution_id) is None:
+            raise HTTPException(status_code=404, detail="Workflow execution not found.")
+        return [
+            {
+                "name": event.name,
+                "timestamp": event.timestamp.isoformat(),
+                "workflow_id": event.workflow_id,
+                "agent_id": event.agent_id,
+                "data": event.data,
+            }
+            for event in (service.events(execution_id) or ())
+        ]
+
     @application.get("/workflows/runs/{execution_id}/events", tags=["workflows"])
     async def stream_workflow_events(execution_id: str) -> StreamingResponse:
         service = application.state.workflow_service
