@@ -477,6 +477,43 @@ def create_app(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"execution_id": execution_id, "status": "queued", "workflow_version": service.get(execution_id).workflow_version}
 
+    @application.get("/workflows/definitions/{name}/versions", tags=["workflows"])
+    async def list_workflow_versions(
+        name: str,
+        authorization: str | None = Header(default=None),
+    ) -> list[dict[str, Any]]:
+        principal = authenticate_api_key(authorization)
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        return [
+            {
+                "name": item["name"],
+                "version": item["version"],
+                "created_at": item["created_at"].isoformat(),
+            }
+            for item in service.list_definition_versions(name, owner_id=principal["subject"])
+        ]
+
+    @application.get("/workflows/definitions/{name}/versions/{version}", tags=["workflows"])
+    async def get_workflow_version(
+        name: str,
+        version: int,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate_api_key(authorization)
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        if version < 1:
+            raise HTTPException(status_code=422, detail="Workflow version must be positive.")
+        definition = service.get_definition_version(
+            name, version, owner_id=principal["subject"]
+        )
+        if definition is None:
+            raise HTTPException(status_code=404, detail="Workflow version not found.")
+        return {"name": name, "version": version, "definition": definition}
+
     @application.get("/workflows/runs", tags=["workflows"])
     async def list_workflows(
         limit: int = 50,
