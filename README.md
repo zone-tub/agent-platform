@@ -81,6 +81,24 @@ The model provider currently supports OpenAI-compatible chat completion APIs. Th
 
 Tool-calling agents use the `tools` tuple on `Agent`. Register each tool in a `ToolRegistry`, configure `ToolPermissions`, and pass the registry, permissions, and a `ToolExecutor` to `LLMRunner`. Tools can declare JSON-schema parameters through `Tool.parameters`.
 
+## Configuring a model-backed runtime
+
+The exported FastAPI application creates a model-backed workflow runtime when the required environment variables are present. For an OpenAI-hosted model, configure:
+
+```powershell
+$env:AGENT_PLATFORM_MODEL = "your-model-name"
+$env:AGENT_PLATFORM_API_KEY = "your-api-key"
+```
+
+For a local OpenAI-compatible server such as Ollama, configure its API base URL and model name. A key is optional for local servers:
+
+```powershell
+$env:AGENT_PLATFORM_MODEL = "qwen2.5:7b"
+$env:AGENT_PLATFORM_BASE_URL = "http://localhost:11434/v1"
+```
+
+Optional request timeout (seconds): `AGENT_PLATFORM_MODEL_TIMEOUT` (default: `60`). If no model is configured, the API starts in health-only mode and workflow endpoints return HTTP 503. Never commit API keys to the repository.
+
 ## Workflow execution API
 
 The API exposes workflow execution endpoints when a `WorkflowExecutionService` is injected into `create_app`. The default exported `app` intentionally has no model provider configured, so workflow-run requests return HTTP 503 until the application is wired to a real `AgentRunner`.
