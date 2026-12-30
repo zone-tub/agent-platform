@@ -121,6 +121,12 @@ def create_app(
             or not all(isinstance(role, str) and role for role in principal["roles"])
         ):
             raise ValueError("Each API key must map to a subject and a list of roles.")
+        if "revoked" in principal and not isinstance(principal["revoked"], bool):
+            raise ValueError("API key revoked must be a boolean.")
+    revoked_api_keys = {
+        token for token, principal in configured_keys.items()
+        if principal.get("revoked", False)
+    }
     api_key_validity: dict[str, dict[str, datetime | None]] = {}
     for token, principal in configured_keys.items():
         validity: dict[str, datetime | None] = {}
@@ -145,6 +151,7 @@ def create_app(
         api_key_validity[token] = validity
     application.state.api_keys = configured_keys
     application.state.api_key_validity = api_key_validity
+    application.state.revoked_api_keys = revoked_api_keys
 
     configured_tool_roles = tool_approval_roles
     if configured_tool_roles is None:
@@ -179,8 +186,8 @@ def create_app(
             if hmac.compare_digest(candidate, expected):
                 principal = identity
                 matched_token = expected
-        if principal is None or matched_token is None:
-            raise HTTPException(status_code=401, detail="Invalid API key.")
+        if principal is None or matched_token is None or matched_token in application.state.revoked_api_keys:
+            raise HTTPException(status_code=401, detail="Invalid or inactive API key.")
         now = datetime.now(timezone.utc)
         validity = application.state.api_key_validity[matched_token]
         not_before = validity["not_before"]
