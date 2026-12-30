@@ -79,8 +79,11 @@ The model provider currently supports OpenAI-compatible chat completion APIs. Th
 - Runtime events and FastAPI health endpoint
 - Workflow execution IDs, status tracking, cancellation, and live event streaming
 - Per-agent execution durations, attempt timing, retry timing, and failure timing in runtime events
+- Model token usage captured per agent, aggregated across tool-calling rounds, and persisted with execution results
 - Queryable persisted workflow event history through the HTTP API
 - Persistent workflow definitions, execution snapshots, agent outputs, and runtime events
+
+Model providers that return OpenAI-compatible `usage` data expose prompt, completion, and total token counts on each agent result. Counts are accumulated across all model requests made during tool-calling rounds and are included in persisted workflow results and `agent.completed` events. Providers that omit usage data leave the field unset; the runtime does not estimate token counts or costs.
 
 Tool-calling agents use the `tools` tuple on `Agent`. Register each tool in a `ToolRegistry`, configure `ToolPermissions`, and pass the registry, permissions, and a `ToolExecutor` to `LLMRunner`. Tools can declare JSON-schema parameters through `Tool.parameters`.
 
