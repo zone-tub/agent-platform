@@ -4,6 +4,7 @@ import pytest
 
 from engine.agents import Agent, AgentResult
 from engine.tools.approvals import ApprovalManager
+from engine.persistence import WorkflowRepository
 from engine.workflows import WorkflowDefinition, WorkflowExecutionService
 
 
@@ -182,3 +183,55 @@ async def test_cancelled_approval_is_retained_in_history():
     assert len(history) == 1
     assert history[0].status == "cancelled"
     assert manager.decide(history[0].approval_id, True) is None
+
+
+
+@pytest.mark.asyncio
+async def test_approval_decision_survives_manager_recreation(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'approval-history.db'}")
+    manager = ApprovalManager(repository)
+    waiting = asyncio.create_task(
+        manager.request("persisted-run", "publisher", "publish", {"title": "Report"})
+    )
+    for _ in range(100):
+        requests = manager.list_for_execution("persisted-run")
+        if requests:
+            break
+        await asyncio.sleep(0)
+
+    assert len(requests) == 1
+    decision = manager.decide(requests[0].approval_id, True)
+    assert decision is not None
+    assert await waiting is True
+
+    recreated_manager = ApprovalManager(repository)
+    restored = recreated_manager.list_for_execution("persisted-run")
+    assert len(restored) == 1
+    assert restored[0].status == "approved"
+    assert restored[0].arguments == {"title": "Report"}
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_pending_approval_is_marked_interrupted_after_manager_restart(tmp_path):
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'interrupted-approval.db'}")
+    manager = ApprovalManager(repository)
+    waiting = asyncio.create_task(
+        manager.request("interrupted-run", "publisher", "publish", {"title": "Draft"})
+    )
+    for _ in range(100):
+        requests = manager.list_for_execution("interrupted-run")
+        if requests:
+            break
+        await asyncio.sleep(0)
+
+    assert len(requests) == 1
+    restarted_manager = ApprovalManager(repository)
+    restored = restarted_manager.list_for_execution("interrupted-run")
+    assert len(restored) == 1
+    assert restored[0].status == "interrupted"
+
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    repository.engine.dispose()
