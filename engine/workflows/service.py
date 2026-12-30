@@ -627,7 +627,11 @@ class WorkflowExecutionService:
                     lease_worker_id=record.lease_worker_id,
                 )
         except Exception as exc:
-            recovery_error = exc if isinstance(exc, ToolTranscriptRecoveryError) else exc.__cause__
+            recovery_error = (
+                exc
+                if isinstance(exc, (ToolTranscriptRecoveryError, ToolInvocationRecoveryError, ValueError))
+                else exc.__cause__
+            )
             lease_error = (
                 recovery_error
                 if isinstance(recovery_error, (ToolTranscriptRecoveryError, ToolInvocationRecoveryError, ValueError))
