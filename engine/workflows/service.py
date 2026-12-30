@@ -30,6 +30,7 @@ class _Execution:
     events: list[RuntimeEvent] = field(default_factory=list)
     subscribers: set[asyncio.Queue[RuntimeEvent | None]] = field(default_factory=set)
     task_handle: asyncio.Task[None] | None = None
+    definition_data: dict[str, Any] = field(default_factory=dict)
 
 
 class _ConcurrencyLimitedRunner:
@@ -127,9 +128,9 @@ class WorkflowExecutionService:
             started_at=now,
             finished_at=None,
         )
-        record = _Execution(snapshot=snapshot)
-        self._executions[execution_id] = record
         definition_data = self._definition_data(definition)
+        record = _Execution(snapshot=snapshot, definition_data=definition_data)
+        self._executions[execution_id] = record
         self.repository.save_definition(definition.name, definition_data, now)
         self.repository.save_execution(snapshot, definition_data)
         record.task_handle = asyncio.create_task(
@@ -159,7 +160,7 @@ class WorkflowExecutionService:
             started_at=current.started_at,
             finished_at=None,
         )
-        self.repository.save_execution(record.snapshot, self._definition_data(definition))
+        self.repository.save_execution(record.snapshot, record.definition_data)
 
         async def on_event(event: RuntimeEvent) -> None:
             await self._publish(record, event)
@@ -171,13 +172,43 @@ class WorkflowExecutionService:
             if definition.mode == WorkflowMode.GRAPH
             else SequentialExecutor
         )
+        async def on_approval_created(request: ApprovalRequest) -> None:
+            active = record.snapshot
+            record.snapshot = ExecutionSnapshot(
+                execution_id=active.execution_id,
+                workflow_name=active.workflow_name,
+                status="waiting_for_approval",
+                task=active.task,
+                started_at=active.started_at,
+                finished_at=None,
+                results=active.results,
+                error=active.error,
+            )
+            self.repository.save_execution(record.snapshot, record.definition_data)
+            await self._publish(
+                record,
+                RuntimeEvent(
+                    name="tool.approval.requested",
+                    workflow_id=request.execution_id,
+                    agent_id=request.agent_id,
+                    data={"approval_id": request.approval_id, "tool_name": request.tool_name},
+                ),
+            )
+
+        async def approval_handler(agent_id: str, tool_name: str, arguments: dict[str, Any]) -> bool:
+            return await self.approval_manager.request(
+                current.execution_id,
+                agent_id,
+                tool_name,
+                arguments,
+                on_created=on_approval_created,
+            )
+
         limited_runner = _ConcurrencyLimitedRunner(
             self.runner,
             definition.max_concurrency,
             self._global_semaphore,
-            lambda agent_id, tool_name, arguments: self.approval_manager.request(
-                current.execution_id, agent_id, tool_name, arguments
-            ),
+            approval_handler,
         )
         try:
             execution = executor_type(limited_runner, on_event).run(task, definition.agents)
@@ -299,6 +330,19 @@ class WorkflowExecutionService:
                     data={"approval_id": request.approval_id, "tool_name": request.tool_name, "decision": request.status},
                 ),
             )
+            if not self.approval_manager.has_pending(request.execution_id) and record.snapshot.status == "waiting_for_approval":
+                active = record.snapshot
+                record.snapshot = ExecutionSnapshot(
+                    execution_id=active.execution_id,
+                    workflow_name=active.workflow_name,
+                    status="running",
+                    task=active.task,
+                    started_at=active.started_at,
+                    finished_at=None,
+                    results=active.results,
+                    error=active.error,
+                )
+                self.repository.save_execution(record.snapshot, record.definition_data)
         return request
 
     def list_executions(self, limit: int = 50) -> list[dict[str, Any]]:
