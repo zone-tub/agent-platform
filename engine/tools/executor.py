@@ -1,4 +1,6 @@
+import hashlib
 import inspect
+import json
 from typing import Any
 
 from engine.tools.permissions import ApprovalHandler, ToolPermissions
@@ -12,6 +14,27 @@ class ToolPermissionError(PermissionError):
 
 class ToolApprovalDenied(PermissionError):
     pass
+
+
+class ToolInvocationRecoveryError(RuntimeError):
+    """Raised when an invocation cannot safely be executed or replayed."""
+
+
+def arguments_fingerprint(arguments: dict[str, Any]) -> str:
+    """Return a stable SHA-256 fingerprint for JSON-compatible tool arguments."""
+    canonical = json.dumps(
+        arguments,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def invocation_idempotency_key(execution_id: str, agent_id: str, call_index: int) -> str:
+    identity = f"{execution_id}\0{agent_id}\0{call_index}"
+    return "toolinv:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
 class ToolExecutor:
@@ -31,6 +54,9 @@ class ToolExecutor:
         agent_id: str,
         call: ToolCall,
         approval_handler: ApprovalHandler | None = None,
+        invocation_repository=None,
+        execution_id: str | None = None,
+        call_index: int | None = None,
     ) -> ToolResult:
         if not self.permissions.allows(call.tool_name):
             raise ToolPermissionError(
@@ -54,8 +80,60 @@ class ToolExecutor:
                     f"Execution of {call.tool_name!r} was not approved."
                 )
 
-        output = tool.handler(**call.arguments)
-        if inspect.isawaitable(output):
-            output = await output
+        invocation = None
+        if invocation_repository is not None:
+            if not execution_id or call_index is None:
+                raise ValueError(
+                    "execution_id and call_index are required when invocation persistence is enabled."
+                )
+            fingerprint = arguments_fingerprint(call.arguments)
+            invocation = invocation_repository.prepare_tool_invocation(
+                execution_id,
+                agent_id,
+                call_index,
+                call.tool_name,
+                fingerprint,
+                idempotency_key=invocation_idempotency_key(
+                    execution_id, agent_id, call_index
+                ),
+            )
+            if invocation["status"] == "succeeded":
+                return ToolResult(
+                    tool_name=call.tool_name,
+                    output=invocation["output"],
+                )
+            if invocation["status"] == "running":
+                raise ToolInvocationRecoveryError(
+                    f"Tool invocation {invocation['invocation_id']} is still marked running; "
+                    "its external outcome is unknown, so it will not be replayed."
+                )
+            if invocation["status"] == "failed":
+                raise ToolInvocationRecoveryError(
+                    f"Tool invocation {invocation['invocation_id']} previously failed; "
+                    "its external outcome is unknown, so it will not be replayed."
+                )
+            invocation_repository.mark_tool_invocation_running(
+                invocation["invocation_id"]
+            )
+
+        try:
+            output = tool.handler(**call.arguments)
+            if inspect.isawaitable(output):
+                output = await output
+        except BaseException as exc:
+            if invocation is not None and not isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                invocation_repository.fail_tool_invocation(
+                    invocation["invocation_id"],
+                    f"{type(exc).__name__}: {exc}",
+                )
+            raise
+
+        if invocation is not None:
+            # If persisting the result fails, leave the invocation running. The
+            # side effect may already have happened and must not be repeated.
+            invocation_repository.complete_tool_invocation(
+                invocation["invocation_id"],
+                output,
+            )
 
         return ToolResult(tool_name=call.tool_name, output=output)
