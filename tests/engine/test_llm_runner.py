@@ -794,3 +794,80 @@ async def test_llm_runner_rejects_saved_tool_result_without_invocation_record(tm
             context,
         )
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_llm_runner_accepts_saved_tool_result_only_when_ledger_matches(tmp_path):
+    import json
+
+    from engine.persistence import WorkflowRepository
+    from engine.providers.base import ProviderResponse
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'verified-tool-result.db'}")
+    execution_id = "verified-result"
+    agent_id = "worker"
+    task = "Verify the saved tool result."
+    arguments = {"query": "verified"}
+    _saved_tool_call_transcript(
+        repository, execution_id, agent_id, task, "lookup", arguments
+    )
+    prepared = repository.prepare_tool_invocation(
+        execution_id,
+        agent_id,
+        0,
+        "lookup",
+        arguments_fingerprint(arguments),
+        idempotency_key=invocation_idempotency_key(execution_id, agent_id, 0),
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+    repository.complete_tool_invocation(
+        prepared["invocation_id"], {"result": "verified"}
+    )
+    repository.append_agent_transcript_message(
+        execution_id,
+        agent_id,
+        0,
+        2,
+        {
+            "role": "tool",
+            "tool_call_id": "crash-call-1",
+            "content": json.dumps({"result": "verified"}),
+        },
+    )
+
+    class Provider:
+        async def complete(self, *, messages, **kwargs):
+            assert messages[-1]["role"] == "tool"
+            return ProviderResponse(content="Transcript verified.")
+
+    handler_calls = []
+    registry = ToolRegistry()
+    registry.register(
+        Tool("lookup", "Lookup.", lambda query: handler_calls.append(query))
+    )
+    permissions = ToolPermissions(frozenset({"lookup"}))
+    runner = LLMRunner(
+        Provider(),
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    context = AgentContext(task)
+    context.state.update({
+        "tool_invocation_repository": repository,
+        "execution_id": execution_id,
+        "_agent_attempt": 0,
+        "resume_tool_transcript": True,
+    })
+
+    result = await runner.run(
+        Agent(agent_id, "Worker", "Verify.", tools=("lookup",)),
+        context,
+    )
+
+    assert result.output == "Transcript verified."
+    assert handler_calls == []
+    repository.engine.dispose()
