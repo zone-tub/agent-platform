@@ -331,5 +331,5 @@ async def test_tool_specific_approval_roles_are_enforced():
 
     assert hidden.status_code == 404
     assert visible.status_code == 200 and len(visible.json()) == 1
-    assert denied.status_code == 403
+    assert denied.status_code == 404
     assert allowed.status_code == 200
