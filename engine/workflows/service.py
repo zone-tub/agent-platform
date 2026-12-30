@@ -53,6 +53,7 @@ class _ConcurrencyLimitedRunner:
         execution_id: str,
         resume_tool_agents: frozenset[str] = frozenset(),
         lease_worker_id: str | None = None,
+        lease_ttl_seconds: float = 60.0,
     ):
         self.runner = runner
         self.semaphore = asyncio.Semaphore(limit)
@@ -63,22 +64,38 @@ class _ConcurrencyLimitedRunner:
         self.execution_id = execution_id
         self.resume_tool_agents = resume_tool_agents
         self.lease_worker_id = lease_worker_id
+        self.lease_ttl_seconds = lease_ttl_seconds
 
     async def run(self, agent, context):
         async with self.global_semaphore:
             async with self.semaphore:
-                context.state["approval_handler"] = self.approval_handler
-                context.state["tool_invocation_repository"] = self.invocation_repository
-                context.state["execution_id"] = self.execution_id
-                context.state["execution_lease_worker_id"] = self.lease_worker_id
-                if agent.id in self.resume_tool_agents:
-                    context.state["resume_tool_transcript"] = True
-                    context.state["resume_agent_attempt"] = 0
-                result = await self.runner.run(agent, context)
-                # Do not checkpoint a malformed result; the executor will report it.
-                if result.agent_id == agent.id:
-                    self.checkpoint_handler(result)
-                return result
+                slot_number = None
+                while slot_number is None:
+                    slot_number = self.invocation_repository.acquire_agent_slot(
+                        self.execution_id,
+                        agent.id,
+                        self.lease_worker_id,
+                        self.lease_ttl_seconds,
+                    )
+                    if slot_number is None:
+                        await asyncio.sleep(0.05)
+                try:
+                    context.state["approval_handler"] = self.approval_handler
+                    context.state["tool_invocation_repository"] = self.invocation_repository
+                    context.state["execution_id"] = self.execution_id
+                    context.state["execution_lease_worker_id"] = self.lease_worker_id
+                    if agent.id in self.resume_tool_agents:
+                        context.state["resume_tool_transcript"] = True
+                        context.state["resume_agent_attempt"] = 0
+                    result = await self.runner.run(agent, context)
+                    # Do not checkpoint a malformed result; the executor will report it.
+                    if result.agent_id == agent.id:
+                        self.checkpoint_handler(result)
+                    return result
+                finally:
+                    self.invocation_repository.release_agent_slot(
+                        slot_number, self.lease_worker_id
+                    )
 
 
 class WorkflowExecutionService:
@@ -110,6 +127,7 @@ class WorkflowExecutionService:
         # A new service only interrupts executions whose worker lease is absent or expired.
         self.repository.interrupt_incomplete_executions()
         self.max_concurrent_agents = max_concurrent_agents
+        self.repository.ensure_agent_concurrency_slots(max_concurrent_agents)
         self.approval_manager = approval_manager or ApprovalManager(self.repository)
         self._global_semaphore = asyncio.Semaphore(max_concurrent_agents)
         self._executions: dict[str, _Execution] = {}
@@ -334,6 +352,17 @@ class WorkflowExecutionService:
             except Exception:
                 renewed = False
             if renewed:
+                try:
+                    self.repository.renew_agent_slots(
+                        record.lease_worker_id, self.lease_ttl_seconds
+                    )
+                except Exception:
+                    # If slot renewal fails, the slots expire and another worker may
+                    # reclaim them; stop this worker rather than exceed the shared cap.
+                    record.lease_lost = True
+                    if record.task_handle is not None and not record.task_handle.done():
+                        record.task_handle.cancel()
+                    return
                 if self.repository.is_execution_cancel_requested(record.snapshot.execution_id):
                     record.cancel_requested = True
                     if record.task_handle is not None and not record.task_handle.done():
@@ -572,6 +601,7 @@ class WorkflowExecutionService:
             current.execution_id,
             record.resume_tool_agents,
             record.lease_worker_id,
+            self.lease_ttl_seconds,
         )
         try:
             execution = executor_type(limited_runner, on_event).run(
