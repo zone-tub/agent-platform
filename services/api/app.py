@@ -89,6 +89,13 @@ class ApiKeyCreateRequest(BaseModel):
     expires_at: str | None = None
 
 
+class ApiKeyUpdateRequest(BaseModel):
+    subject: str | None = Field(default=None, min_length=1, max_length=255)
+    roles: list[str] | None = None
+    not_before: str | None = None
+    expires_at: str | None = None
+
+
 class WorkflowRunRequest(BaseModel):
     name: str
     task: str
@@ -291,6 +298,10 @@ def create_app(
         application.state.api_key_records[key_id] = record
         if application.state.api_key_repository is not None:
             application.state.api_key_repository.save_api_key(record)
+            application.state.api_key_repository.add_api_key_event(
+                key_id, principal["subject"], "created",
+                {"subject": record["principal"]["subject"], "roles": record["principal"]["roles"]},
+            )
         return {
             "key_id": key_id,
             "api_key": token,
@@ -299,6 +310,85 @@ def create_app(
             "not_before": not_before.isoformat() if not_before else None,
             "expires_at": expires_at.isoformat() if expires_at else None,
         }
+
+    @application.patch("/admin/api-keys/{key_id}", tags=["admin"])
+    async def update_api_key(
+        key_id: str,
+        request: ApiKeyUpdateRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate_api_key(authorization)
+        require_api_key_admin(principal)
+        record = application.state.api_key_records.get(key_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="API key not found.")
+        changes = request.model_dump(exclude_unset=True)
+        if not changes:
+            raise HTTPException(status_code=422, detail="At least one API-key field must be supplied.")
+        if "roles" in changes and (
+            changes["roles"] is None
+            or not all(isinstance(role, str) and role.strip() for role in changes["roles"])
+        ):
+            raise HTTPException(status_code=422, detail="Roles must be non-empty strings.")
+        try:
+            not_before = (
+                _parse_api_key_timestamp({"not_before": changes["not_before"]}, "not_before")
+                if changes.get("not_before") is not None
+                else None if "not_before" in changes else record["not_before"]
+            )
+            expires_at = (
+                _parse_api_key_timestamp({"expires_at": changes["expires_at"]}, "expires_at")
+                if changes.get("expires_at") is not None
+                else None if "expires_at" in changes else record["expires_at"]
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not_before is not None and expires_at is not None and not_before >= expires_at:
+            raise HTTPException(status_code=422, detail="not_before must be earlier than expires_at.")
+        before = {
+            "subject": record["principal"]["subject"],
+            "roles": list(record["principal"]["roles"]),
+            "not_before": record["not_before"].isoformat() if record["not_before"] else None,
+            "expires_at": record["expires_at"].isoformat() if record["expires_at"] else None,
+        }
+        if "subject" in changes:
+            record["principal"]["subject"] = changes["subject"].strip()
+        if "roles" in changes:
+            record["principal"]["roles"] = changes["roles"]
+        record["not_before"] = not_before
+        record["expires_at"] = expires_at
+        if application.state.api_key_repository is not None:
+            application.state.api_key_repository.save_api_key(record)
+            application.state.api_key_repository.add_api_key_event(
+                key_id, principal["subject"], "updated",
+                {"before": before, "after": {
+                    "subject": record["principal"]["subject"],
+                    "roles": record["principal"]["roles"],
+                    "not_before": not_before.isoformat() if not_before else None,
+                    "expires_at": expires_at.isoformat() if expires_at else None,
+                }},
+            )
+        return {
+            "key_id": key_id,
+            "subject": record["principal"]["subject"],
+            "roles": record["principal"]["roles"],
+            "not_before": not_before.isoformat() if not_before else None,
+            "expires_at": expires_at.isoformat() if expires_at else None,
+        }
+
+    @application.get("/admin/api-keys/{key_id}/events", tags=["admin"])
+    async def api_key_events(
+        key_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> list[dict[str, Any]]:
+        principal = authenticate_api_key(authorization)
+        require_api_key_admin(principal)
+        if key_id not in application.state.api_key_records:
+            raise HTTPException(status_code=404, detail="API key not found.")
+        repository = application.state.api_key_repository
+        if repository is None:
+            return []
+        return repository.list_api_key_events(key_id)
 
     @application.delete("/admin/api-keys/{key_id}", tags=["admin"])
     async def revoke_api_key(
@@ -313,6 +403,9 @@ def create_app(
         record["revoked"] = True
         if application.state.api_key_repository is not None:
             application.state.api_key_repository.revoke_api_key(key_id)
+            application.state.api_key_repository.add_api_key_event(
+                key_id, principal["subject"], "revoked", {}
+            )
         return {"key_id": key_id, "revoked": True}
 
     @application.post("/workflows/runs", tags=["workflows"], status_code=202)
