@@ -1829,6 +1829,10 @@ async def test_expired_worker_stops_when_another_service_takes_over(tmp_path):
         await asyncio.sleep(0.005)
 
     assert replacement_service.get(execution_id).status == "completed"
+    replacement_task = replacement_service._executions[execution_id].task_handle
+    assert replacement_task is not None
+    await asyncio.wait_for(replacement_task, timeout=1)
+
     for _ in range(100):
         if first_service._executions[execution_id].task_handle.done():
             break
