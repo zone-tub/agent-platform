@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from uuid import uuid4
 
@@ -13,29 +14,38 @@ class SequentialExecutor:
         self.runner = runner
         self.on_event = on_event
 
-    async def _emit(
-        self,
-        event_name: str,
-        workflow_id: str,
-        agent_id: str | None = None,
-        **data: object,
-    ) -> None:
+    async def _emit(self, event_name: str, workflow_id: str, agent_id: str | None = None, **data: object) -> None:
         if self.on_event is not None:
-            await self.on_event(
-                RuntimeEvent(
-                    name=event_name,
-                    workflow_id=workflow_id,
-                    agent_id=agent_id,
-                    data=dict(data),
-                )
-            )
+            await self.on_event(RuntimeEvent(name=event_name, workflow_id=workflow_id, agent_id=agent_id, data=dict(data)))
+
+    async def _run_agent(self, agent: Agent, context: AgentContext, workflow_id: str) -> AgentResult:
+        await self._emit("agent.started", workflow_id, agent.id, name=agent.name)
+        for attempt in range(agent.max_retries + 1):
+            try:
+                operation = self.runner.run(agent, context)
+                result = await asyncio.wait_for(operation, timeout=agent.timeout_seconds) if agent.timeout_seconds is not None else await operation
+                if result.agent_id != agent.id:
+                    raise AgentExecutionError(agent.id, f"Runner returned result for {result.agent_id!r}.")
+                await self._emit("agent.completed", workflow_id, agent.id, attempts=attempt + 1)
+                return result
+            except asyncio.CancelledError:
+                await self._emit("agent.cancelled", workflow_id, agent.id)
+                raise
+            except Exception as exc:
+                if attempt < agent.max_retries:
+                    await self._emit("agent.retrying", workflow_id, agent.id, attempt=attempt + 1, next_attempt=attempt + 2, error_type=type(exc).__name__, error=str(exc))
+                    continue
+                await self._emit("agent.failed", workflow_id, agent.id, attempts=attempt + 1, error_type=type(exc).__name__, error=str(exc))
+                if isinstance(exc, AgentExecutionError):
+                    raise
+                raise AgentExecutionError(agent.id, str(exc)) from exc
+        raise RuntimeError("Unreachable agent retry state.")
 
     async def run(self, task: str, agents: Sequence[Agent]) -> list[AgentResult]:
         if not task.strip():
             raise WorkflowValidationError("Task must not be empty.")
         if not agents:
             raise WorkflowValidationError("A workflow must contain at least one agent.")
-
         ids = [agent.id for agent in agents]
         if len(ids) != len(set(ids)):
             raise WorkflowValidationError("Agent IDs must be unique.")
@@ -43,45 +53,20 @@ class SequentialExecutor:
         workflow_id = str(uuid4())
         context = AgentContext(task=task)
         results: list[AgentResult] = []
-
         await self._emit("workflow.started", workflow_id, task=task, agent_count=len(agents))
-
         try:
             for agent in agents:
-                await self._emit("agent.started", workflow_id, agent.id, name=agent.name)
-                try:
-                    result = await self.runner.run(agent, context)
-                except Exception as exc:
-                    await self._emit(
-                        "agent.failed",
-                        workflow_id,
-                        agent.id,
-                        error_type=type(exc).__name__,
-                        error=str(exc),
-                    )
-                    raise AgentExecutionError(agent.id, str(exc)) from exc
-
-                if result.agent_id != agent.id:
-                    raise AgentExecutionError(
-                        agent.id,
-                        f"Runner returned result for {result.agent_id!r}.",
-                    )
-
+                result = await self._run_agent(agent, context, workflow_id)
                 results.append(result)
                 context.state[agent.id] = result.output
                 outputs = context.state.setdefault("agent_outputs", {})
                 outputs[agent.id] = result.output
                 context.state["previous_output"] = result.output
-                await self._emit("agent.completed", workflow_id, agent.id)
-
-        except Exception as exc:
-            await self._emit(
-                "workflow.failed",
-                workflow_id,
-                error_type=type(exc).__name__,
-                error=str(exc),
-            )
+        except asyncio.CancelledError:
+            await self._emit("workflow.cancelled", workflow_id)
             raise
-
+        except Exception as exc:
+            await self._emit("workflow.failed", workflow_id, error_type=type(exc).__name__, error=str(exc))
+            raise
         await self._emit("workflow.completed", workflow_id, result_count=len(results))
         return results
