@@ -122,6 +122,30 @@ class WorkflowRepository:
                 for key, value in values.items():
                     setattr(item, key, value)
 
+    def get_api_key_by_digest(self, token_digest: str) -> dict[str, Any] | None:
+        with self.sessions() as session:
+            item = session.scalar(
+                select(ApiKeyRecord).where(ApiKeyRecord.token_digest == token_digest)
+            )
+            if item is None:
+                return None
+
+            def as_utc(value: datetime | None) -> datetime | None:
+                if value is not None and value.tzinfo is None:
+                    return value.replace(tzinfo=timezone.utc)
+                return value.astimezone(timezone.utc) if value is not None else None
+
+            return {
+                "key_id": item.key_id,
+                "token_digest": item.token_digest,
+                "principal": {"subject": item.subject, "roles": json.loads(item.roles_json)},
+                "not_before": as_utc(item.not_before),
+                "expires_at": as_utc(item.expires_at),
+                "revoked": item.revoked,
+                "managed": item.managed,
+                "created_at": as_utc(item.created_at),
+            }
+
     def list_api_keys(self) -> list[dict[str, Any]]:
         with self.sessions() as session:
             records = session.scalars(select(ApiKeyRecord).order_by(ApiKeyRecord.created_at)).all()
