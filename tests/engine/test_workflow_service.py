@@ -1164,3 +1164,215 @@ async def test_resume_is_scoped_to_execution_owner(tmp_path):
     recovery_service = WorkflowExecutionService(RecordingRunner(), repository=repository)
     assert await recovery_service.resume(execution_id, owner_id="owner-b") is False
     assert recovery_service.get(execution_id).status == "interrupted"
+
+
+@pytest.mark.asyncio
+async def test_service_resumes_tool_agent_from_verified_saved_transcript(tmp_path):
+    import json
+
+    from engine.agents.llm_runner import LLMRunner
+    from engine.persistence import WorkflowRepository
+    from engine.providers.base import ProviderResponse
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'service-tool-resume.db'}")
+    task = "Recover the saved research."
+    definition = WorkflowDefinition(
+        name="Tool recovery",
+        agents=(
+            Agent("researcher", "Researcher", "Use the lookup tool.", tools=("lookup",)),
+        ),
+    )
+    execution_id = "service-tool-resume"
+    started_at = datetime.now(timezone.utc)
+    snapshot = ExecutionSnapshot(
+        execution_id=execution_id,
+        workflow_name=definition.name,
+        status="interrupted",
+        task=task,
+        started_at=started_at,
+        finished_at=None,
+    )
+    repository.save_execution(
+        snapshot,
+        WorkflowExecutionService._definition_data(definition),
+        owner_id="owner-1",
+    )
+    initial_message = {
+        "role": "user",
+        "content": (
+            f"Task:\n{task}\n\n"
+            "Previous workflow output:\nNo previous output.\n\n"
+            "All completed agent outputs (JSON):\n{}"
+        ),
+    }
+    arguments = {"query": "durable recovery"}
+    assistant_message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{
+            "id": "saved-lookup",
+            "type": "function",
+            "function": {
+                "name": "lookup",
+                "arguments": json.dumps(arguments),
+            },
+        }],
+    }
+    repository.append_agent_transcript_message(
+        execution_id, "researcher", 0, 0, initial_message
+    )
+    repository.append_agent_transcript_message(
+        execution_id, "researcher", 0, 1, assistant_message
+    )
+    prepared = repository.prepare_tool_invocation(
+        execution_id,
+        "researcher",
+        0,
+        "lookup",
+        arguments_fingerprint(arguments),
+        idempotency_key=invocation_idempotency_key(
+            execution_id, "researcher", 0
+        ),
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+    repository.complete_tool_invocation(
+        prepared["invocation_id"], {"result": "recovered"}
+    )
+    repository.append_agent_transcript_message(
+        execution_id,
+        "researcher",
+        0,
+        2,
+        {
+            "role": "tool",
+            "tool_call_id": "saved-lookup",
+            "content": json.dumps({"result": "recovered"}),
+        },
+    )
+
+    handler_calls = []
+
+    class Provider:
+        async def complete(self, *, messages, **kwargs):
+            assert [item["role"] for item in messages] == ["user", "assistant", "tool"]
+            return ProviderResponse(content="Workflow resumed safely.")
+
+    registry = ToolRegistry()
+    registry.register(
+        Tool("lookup", "Look up information.", lambda query: handler_calls.append(query))
+    )
+    permissions = ToolPermissions(frozenset({"lookup"}))
+    runner = LLMRunner(
+        Provider(),
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    service = WorkflowExecutionService(runner, repository)
+
+    assert await service.resume(execution_id, owner_id="owner-1") is True
+    for _ in range(100):
+        current = service.get(execution_id)
+        if current.status in {"completed", "failed", "interrupted"}:
+            break
+        await asyncio.sleep(0)
+
+    current = service.get(execution_id)
+    assert current.status == "completed"
+    assert current.results[0].output == "Workflow resumed safely."
+    assert handler_calls == []
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_service_rejects_unsafe_tool_resume_without_changing_interrupted_status(tmp_path):
+    from engine.agents.llm_runner import LLMRunner
+    from engine.persistence import WorkflowRepository
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+    from engine.tools.executor import arguments_fingerprint, invocation_idempotency_key
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'service-unsafe-resume.db'}")
+    task = "Recover an uncertain operation."
+    definition = WorkflowDefinition(
+        name="Unsafe tool recovery",
+        agents=(
+            Agent("worker", "Worker", "Perform the operation.", tools=("perform",)),
+        ),
+    )
+    execution_id = "service-unsafe-resume"
+    snapshot = ExecutionSnapshot(
+        execution_id=execution_id,
+        workflow_name=definition.name,
+        status="interrupted",
+        task=task,
+        started_at=datetime.now(timezone.utc),
+        finished_at=None,
+    )
+    repository.save_execution(
+        snapshot,
+        WorkflowExecutionService._definition_data(definition),
+        owner_id="owner-1",
+    )
+    initial_message = {
+        "role": "user",
+        "content": (
+            f"Task:\n{task}\n\n"
+            "Previous workflow output:\nNo previous output.\n\n"
+            "All completed agent outputs (JSON):\n{}"
+        ),
+    }
+    repository.append_agent_transcript_message(
+        execution_id, "worker", 0, 0, initial_message
+    )
+    repository.append_agent_transcript_message(
+        execution_id,
+        "worker",
+        0,
+        1,
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": "uncertain-call",
+                "type": "function",
+                "function": {
+                    "name": "perform",
+                    "arguments": '{"value": "unknown"}',
+                },
+            }],
+        },
+    )
+    prepared = repository.prepare_tool_invocation(
+        execution_id,
+        "worker",
+        0,
+        "perform",
+        arguments_fingerprint({"value": "unknown"}),
+        idempotency_key=invocation_idempotency_key(execution_id, "worker", 0),
+    )
+    repository.mark_tool_invocation_running(prepared["invocation_id"])
+
+    class Provider:
+        async def complete(self, **kwargs):
+            raise AssertionError("Unsafe resume must be rejected before execution.")
+
+    registry = ToolRegistry()
+    registry.register(Tool("perform", "Perform work.", lambda value: value))
+    permissions = ToolPermissions(frozenset({"perform"}))
+    runner = LLMRunner(
+        Provider(),
+        "test-model",
+        tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions),
+        permissions=permissions,
+    )
+    service = WorkflowExecutionService(runner, repository)
+
+    with pytest.raises(ValueError, match="cannot be resumed safely"):
+        await service.resume(execution_id, owner_id="owner-1")
+
+    assert service.get(execution_id).status == "interrupted"
+    repository.engine.dispose()
