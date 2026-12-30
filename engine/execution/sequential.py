@@ -1,4 +1,5 @@
 import asyncio
+from time import perf_counter
 from collections.abc import Awaitable, Callable, Sequence
 from uuid import uuid4
 
@@ -32,23 +33,47 @@ class SequentialExecutor:
         return value == condition.equals
 
     async def _run_agent(self, agent: Agent, context: AgentContext, workflow_id: str) -> AgentResult:
+        agent_started = perf_counter()
         await self._emit("agent.started", workflow_id, agent.id, name=agent.name)
         for attempt in range(agent.max_retries + 1):
+            attempt_started = perf_counter()
             try:
                 operation = self.runner.run(agent, context)
                 result = await asyncio.wait_for(operation, timeout=agent.timeout_seconds) if agent.timeout_seconds is not None else await operation
                 if result.agent_id != agent.id:
                     raise AgentExecutionError(agent.id, f"Runner returned result for {result.agent_id!r}.")
-                await self._emit("agent.completed", workflow_id, agent.id, attempts=attempt + 1)
+                await self._emit(
+                    "agent.completed", workflow_id, agent.id,
+                    attempts=attempt + 1,
+                    attempt_duration_seconds=perf_counter() - attempt_started,
+                    duration_seconds=perf_counter() - agent_started,
+                )
                 return result
             except asyncio.CancelledError:
-                await self._emit("agent.cancelled", workflow_id, agent.id)
+                await self._emit(
+                    "agent.cancelled", workflow_id, agent.id,
+                    attempt=attempt + 1,
+                    duration_seconds=perf_counter() - agent_started,
+                )
                 raise
             except Exception as exc:
+                attempt_duration = perf_counter() - attempt_started
                 if attempt < agent.max_retries:
-                    await self._emit("agent.retrying", workflow_id, agent.id, attempt=attempt + 1, next_attempt=attempt + 2, error_type=type(exc).__name__, error=str(exc))
+                    await self._emit(
+                        "agent.retrying", workflow_id, agent.id,
+                        attempt=attempt + 1, next_attempt=attempt + 2,
+                        attempt_duration_seconds=attempt_duration,
+                        duration_seconds=perf_counter() - agent_started,
+                        error_type=type(exc).__name__, error=str(exc),
+                    )
                     continue
-                await self._emit("agent.failed", workflow_id, agent.id, attempts=attempt + 1, error_type=type(exc).__name__, error=str(exc))
+                await self._emit(
+                    "agent.failed", workflow_id, agent.id,
+                    attempts=attempt + 1,
+                    attempt_duration_seconds=attempt_duration,
+                    duration_seconds=perf_counter() - agent_started,
+                    error_type=type(exc).__name__, error=str(exc),
+                )
                 if isinstance(exc, AgentExecutionError):
                     raise
                 raise AgentExecutionError(agent.id, str(exc)) from exc
