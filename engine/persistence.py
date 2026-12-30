@@ -556,6 +556,7 @@ class WorkflowRepository:
         arguments_fingerprint: str,
         *,
         idempotency_key: str | None = None,
+        approval_id: str | None = None,
         created_at: datetime | None = None,
     ) -> dict[str, Any]:
         """Create or retrieve a prepared invocation without permitting identity drift."""
@@ -570,6 +571,19 @@ class WorkflowRepository:
             raise ValueError("arguments_fingerprint must be a lowercase SHA-256 hex digest.")
 
         with self.sessions.begin() as session:
+            if approval_id is not None:
+                approval = session.get(ToolApprovalRecord, approval_id)
+                if approval is None or (
+                    approval.status != "approved"
+                    or approval.execution_id != execution_id
+                    or approval.agent_id != agent_id
+                    or approval.call_index != call_index
+                    or approval.tool_name != tool_name
+                    or approval.arguments_fingerprint != arguments_fingerprint
+                ):
+                    raise ValueError(
+                        "Approval does not authorize this exact tool invocation identity."
+                    )
             record = session.scalar(
                 select(WorkflowToolInvocationRecord).where(
                     WorkflowToolInvocationRecord.execution_id == execution_id,
