@@ -24,7 +24,8 @@ const initialEdges = [
 
 function WorkflowCard({data,selected}:NodeProps<WorkflowNode>){
  const meta=palette.find(p=>p.kind===data.kind)??palette[1]; const Icon=meta.icon;
- return <div className={"workflow-node "+meta.tone+(selected?" selected":"")}>\n  <Handle type="target" position={Position.Left}/><Handle type="source" position={Position.Right}/>
+ return <div className={"workflow-node "+meta.tone+(selected?" selected":"")}>
+  <Handle type="target" position={Position.Left}/><Handle type="source" position={Position.Right}/>
   <div className="node-topline"><span className={"node-icon "+meta.tone}><Icon size={15}/></span><span className="node-type">{meta.title}</span><MoreHorizontal size={15} className="node-menu"/></div>
   <div className="node-title">{data.title}</div><div className="node-description">{data.description}</div>
   {data.kind==="agent"&&<div className="node-model"><Sparkles size={11}/>{data.model||"Choose model"}</div>}
