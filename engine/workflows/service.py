@@ -51,6 +51,7 @@ class _ConcurrencyLimitedRunner:
         invocation_repository,
         execution_id: str,
         resume_tool_agents: frozenset[str] = frozenset(),
+        lease_worker_id: str | None = None,
     ):
         self.runner = runner
         self.semaphore = asyncio.Semaphore(limit)
@@ -60,6 +61,7 @@ class _ConcurrencyLimitedRunner:
         self.invocation_repository = invocation_repository
         self.execution_id = execution_id
         self.resume_tool_agents = resume_tool_agents
+        self.lease_worker_id = lease_worker_id
 
     async def run(self, agent, context):
         async with self.global_semaphore:
@@ -67,6 +69,7 @@ class _ConcurrencyLimitedRunner:
                 context.state["approval_handler"] = self.approval_handler
                 context.state["tool_invocation_repository"] = self.invocation_repository
                 context.state["execution_id"] = self.execution_id
+                context.state["execution_lease_worker_id"] = self.lease_worker_id
                 if agent.id in self.resume_tool_agents:
                     context.state["resume_tool_transcript"] = True
                     context.state["resume_agent_attempt"] = 0
@@ -459,6 +462,7 @@ class WorkflowExecutionService:
             self.repository,
             current.execution_id,
             record.resume_tool_agents,
+            record.lease_worker_id,
         )
         try:
             execution = executor_type(limited_runner, on_event).run(
