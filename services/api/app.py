@@ -325,6 +325,10 @@ def create_app(
         changes = request.model_dump(exclude_unset=True)
         if not changes:
             raise HTTPException(status_code=422, detail="At least one API-key field must be supplied.")
+        if "subject" in changes and (
+            not isinstance(changes["subject"], str) or not changes["subject"].strip()
+        ):
+            raise HTTPException(status_code=422, detail="Subject must be a non-empty string.")
         if "roles" in changes and (
             changes["roles"] is None
             or not all(isinstance(role, str) and role.strip() for role in changes["roles"])
