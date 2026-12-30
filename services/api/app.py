@@ -16,6 +16,8 @@ class AgentRequest(BaseModel):
     instructions: str
     model: str | None = None
     tools: list[str] = Field(default_factory=list)
+    max_retries: int = Field(default=0, ge=0)
+    timeout_seconds: float | None = Field(default=None, gt=0)
 
 
 class WorkflowRunRequest(BaseModel):
@@ -51,6 +53,8 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
                     instructions=item.instructions,
                     model=item.model,
                     tools=tuple(item.tools),
+                    max_retries=item.max_retries,
+                    timeout_seconds=item.timeout_seconds,
                 )
                 for item in request.agents
             ),
