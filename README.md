@@ -235,7 +235,22 @@ Sensitive tools move the workflow into `waiting_for_approval` while a human revi
 }
 ```
 
-Send keys with the standard `Authorization: Bearer <api-key>` header. The server compares supplied keys in constant time and does not return them. Use a secret manager or protected environment configuration; never commit real keys. An `admin` role can approve every tool. By default, the `approver` role can approve tools. Override a tool's required roles with `AGENT_PLATFORM_TOOL_APPROVAL_ROLES`, a JSON object mapping tool names to role arrays, for example:
+Send keys with the standard `Authorization: Bearer <api-key>` header. The server compares supplied keys in constant time and does not return them. Use a secret manager or protected environment configuration; never commit real keys.
+
+Each API-key principal may optionally include `not_before` and `expires_at` ISO 8601 timestamps. Both must include a timezone (UTC is recommended); a trailing `Z` is accepted. A key is rejected with HTTP 401 before its activation time and at or after its expiry time. If both are supplied, `not_before` must be earlier than `expires_at`. Malformed, timezone-naive, or null lifecycle timestamps are rejected when the application starts. Keys without either field remain active without a scheduled expiry. For example:
+
+```json
+{
+  "replace-with-a-long-random-key-at-least-32-chars": {
+    "subject": "temporary-reviewer",
+    "roles": ["approver"],
+    "not_before": "2027-01-01T00:00:00Z",
+    "expires_at": "2027-06-30T23:59:59Z"
+  }
+}
+```
+
+The key map and its lifecycle metadata are loaded at application startup. Updating, rotating, or revoking a key still requires updating deployment configuration and restarting the API; expiry enforcement itself happens on every authenticated request. An `admin` role can approve every tool. By default, the `approver` role can approve tools. Override a tool's required roles with `AGENT_PLATFORM_TOOL_APPROVAL_ROLES`, a JSON object mapping tool names to role arrays, for example:
 
 ```json
 {
