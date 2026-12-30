@@ -64,6 +64,7 @@ def test_approval_migration_adds_expected_columns(tmp_path):
             "status",
             "created_at",
             "resolved_at",
+            "decided_by",
         }.issubset(columns)
         assert {"ix_tool_approvals_execution_id", "ix_tool_approvals_status"}.issubset(
             {item["name"] for item in inspector.get_indexes("tool_approvals")}
