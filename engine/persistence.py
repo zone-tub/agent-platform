@@ -63,6 +63,64 @@ class ToolApprovalRecord(Base):
     decided_by: Mapped[str | None] = mapped_column(String(255))
 
 
+class ApiKeyRecord(Base):
+    __tablename__ = "api_keys"
+
+    key_id: Mapped[str] = mapped_column(String(16), primary_key=True)
+    token_digest: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    subject: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    roles_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    not_before: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked: Mapped[bool] = mapped_column(nullable=False, default=False)
+    managed: Mapped[bool] = mapped_column(nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+    def save_api_key(self, record: dict[str, Any]) -> None:
+        with self.sessions.begin() as session:
+            item = session.get(ApiKeyRecord, record["key_id"])
+            values = {
+                "token_digest": record["token_digest"],
+                "subject": record["principal"]["subject"],
+                "roles_json": json.dumps(record["principal"]["roles"]),
+                "not_before": record["not_before"],
+                "expires_at": record["expires_at"],
+                "revoked": record["revoked"],
+                "managed": record["managed"],
+                "created_at": record.get("created_at", datetime.now(timezone.utc)),
+            }
+            if item is None:
+                session.add(ApiKeyRecord(key_id=record["key_id"], **values))
+            else:
+                for key, value in values.items():
+                    setattr(item, key, value)
+
+    def list_api_keys(self) -> list[dict[str, Any]]:
+        with self.sessions() as session:
+            records = session.scalars(select(ApiKeyRecord).order_by(ApiKeyRecord.created_at)).all()
+            return [
+                {
+                    "key_id": item.key_id,
+                    "token_digest": item.token_digest,
+                    "principal": {"subject": item.subject, "roles": json.loads(item.roles_json)},
+                    "not_before": item.not_before,
+                    "expires_at": item.expires_at,
+                    "revoked": item.revoked,
+                    "managed": item.managed,
+                    "created_at": item.created_at,
+                }
+                for item in records
+            ]
+
+    def revoke_api_key(self, key_id: str) -> bool:
+        with self.sessions.begin() as session:
+            item = session.get(ApiKeyRecord, key_id)
+            if item is None:
+                return False
+            item.revoked = True
+            return True
+
 class WorkflowRepository:
     """SQLAlchemy-backed persistence for workflow definitions, runs, and events."""
 
