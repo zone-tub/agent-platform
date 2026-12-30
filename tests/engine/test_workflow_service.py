@@ -589,16 +589,14 @@ async def test_api_accepts_workflow_execution_limits():
 
     assert response.status_code == 202
     execution_id = response.json()["execution_id"]
-    assert service._executions[execution_id].snapshot.status in {"queued", "running", "completed"}
-    assert service._definition_data(
-        WorkflowDefinition(
-            name="Bounded API workflow",
-            mode="parallel",
-            max_concurrency=2,
-            timeout_seconds=3,
-            agents=(
-                Agent("one", "One", "Work"),
-                Agent("two", "Two", "Work"),
-            ),
-        )
-    )["max_concurrency"] == 2
+
+    for _ in range(50):
+        snapshot = service.get(execution_id)
+        if snapshot.status == "completed":
+            break
+        await asyncio.sleep(0.01)
+
+    persisted = service.repository.get_execution(execution_id)
+    assert snapshot.status == "completed"
+    assert persisted["definition"]["max_concurrency"] == 2
+    assert persisted["definition"]["timeout_seconds"] == 3
