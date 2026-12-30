@@ -10,9 +10,17 @@ class ProviderToolCall:
 
 
 @dataclass(frozen=True, slots=True)
+class ProviderUsage:
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ProviderResponse:
     content: str | None = None
     tool_calls: tuple[ProviderToolCall, ...] = ()
+    usage: ProviderUsage | None = None
 
 
 class ModelProvider(Protocol):
