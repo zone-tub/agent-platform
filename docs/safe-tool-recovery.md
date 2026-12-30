@@ -2,7 +2,7 @@
 
 ## Status
 
-Implementation in progress. The invocation ledger and append-only per-agent transcript persistence are implemented, but this document does not enable tool-calling workflow resume. Until the full persistence, idempotency, approval-linkage, replay, and failure-injection contract below is implemented and tested, workflows containing tool-calling agents must continue to be rejected by the resume endpoint.
+The durable invocation ledger, explicit idempotency contracts, append-only per-agent transcript persistence, and approval-to-invocation identity linkage are implemented. Transcript replay, crash-boundary failure injection, and strict tool-calling resume reconciliation remain incomplete. This document does not enable tool-calling workflow resume; workflows containing tool-calling agents must continue to be rejected by the resume endpoint.
 
 ## Problem
 
@@ -28,6 +28,7 @@ Add a `workflow_tool_invocations` table with a stable invocation ID and these fi
 - `tool_name` and a canonical JSON argument fingerprint (plus arguments where retention policy permits).
 - `status`: `prepared`, `running`, `succeeded`, or `failed`.
 - `idempotency_key`, nullable for tools that do not support idempotency.
+- `approval_id`, nullable for tools that do not require human approval; when present it identifies the exact approved request.
 - `output_json` and `error`, nullable until available.
 - `created_at`, `started_at`, and `finished_at`.
 
@@ -65,7 +66,7 @@ Approval and invocation are separate states:
 
 A resumed workflow must not silently treat an old pending approval as approved. The first implementation should require a fresh human decision for any approval whose execution was not durably started. If the approval was approved and the invocation is already recorded as succeeded, reuse the stored result. If it was approved and the invocation is uncertain, follow the tool idempotency rules above.
 
-Approval decisions must be linked to a specific invocation ID so an approval cannot authorize a different tool call or changed arguments. The approval API should expose the invocation identity and preserve owner/approver authorization checks.
+Implemented linkage: each approval stores the agent call index and canonical argument fingerprint. After approval, the tool invocation record stores the exact `approval_id`; repository preparation verifies that the approval is approved and that execution, agent, call index, tool name, and fingerprint all match. The executor fails closed if durable invocation persistence is enabled but the approval handler does not return the exact approval ID. This prevents approval reuse for a different call identity. Pending and rejected approvals still create no invocation record. The approval API retains its existing owner/approver authorization checks.
 
 ## Resume eligibility
 
@@ -85,7 +86,7 @@ Otherwise return a conflict and leave the workflow interrupted for manual reconc
 1. [Complete] Add the invocation model, migration, repository methods, and persistence tests. Do not change resume eligibility.
 2. [Complete] Add explicit tool idempotency metadata, stable handler-key delivery, retention-window enforcement, and validation tests.
 3. [Transcript persistence complete] Persist per-agent model/tool transcripts. Crash-boundary and replay tests remain required.
-4. Link approvals to invocation IDs and test restart behavior for pending, approved, rejected, and completed invocations.
+4. [Complete] Link approvals to exact invocation identities and test mismatch rejection. Restart behavior across all approval/invocation states remains part of the recovery test phase.
 5. Add resume reconciliation behind the strict eligibility checks. Keep non-idempotent or ambiguous calls blocked.
 6. Document operational recovery for calls that cannot be reconciled automatically.
 
