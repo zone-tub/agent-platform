@@ -187,6 +187,7 @@ class WorkflowExecutionService:
         if execution_id in self._executions:
             return False
         self.repository.interrupt_incomplete_executions()
+        self.repository.interrupt_pending_approvals()
         persisted = self.repository.get_execution(execution_id)
         if persisted is None or persisted["owner_id"] != owner_id:
             return False
@@ -395,9 +396,47 @@ class WorkflowExecutionService:
                 call_index=call_index,
                 on_created=on_approval_created,
             )
+            fingerprint = arguments_fingerprint(arguments)
+            resolved_matches = [
+                item for item in self.approval_manager.list_for_execution(current.execution_id)
+                if item.agent_id == agent_id
+                and item.tool_name == tool_name
+                and item.call_index == call_index
+                and item.arguments_fingerprint == fingerprint
+                and item.status in {"approved", "rejected"}
+            ]
+            if len(resolved_matches) == 1 and record.snapshot.status == "waiting_for_approval":
+                active = record.snapshot
+                if not self.approval_manager.has_pending(current.execution_id):
+                    record.snapshot = ExecutionSnapshot(
+                        execution_id=active.execution_id,
+                        workflow_name=active.workflow_name,
+                        workflow_version=active.workflow_version,
+                        status="running",
+                        task=active.task,
+                        started_at=active.started_at,
+                        finished_at=None,
+                        results=active.results,
+                    )
+                    self.repository.save_execution(
+                        record.snapshot, record.definition_data, record.owner_id
+                    )
+                await self._publish(
+                    record,
+                    RuntimeEvent(
+                        name="tool.approval.resolved",
+                        workflow_id=current.execution_id,
+                        agent_id=agent_id,
+                        data={
+                            "approval_id": resolved_matches[0].approval_id,
+                            "tool_name": tool_name,
+                            "decision": resolved_matches[0].status,
+                            "decided_by": resolved_matches[0].decided_by,
+                        },
+                    ),
+                )
             if not approved or call_index is None:
                 return approved
-            fingerprint = arguments_fingerprint(arguments)
             matching = [
                 item for item in self.approval_manager.list_for_execution(current.execution_id)
                 if item.agent_id == agent_id and item.tool_name == tool_name
