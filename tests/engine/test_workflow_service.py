@@ -1928,3 +1928,93 @@ async def test_event_stream_from_another_service_process_receives_live_events(tm
     assert "agent.completed" in event_names
     assert "workflow.completed" in event_names
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_global_agent_limit_is_shared_across_service_processes(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'global-agent-slots.db'}")
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+    second_entered = asyncio.Event()
+    release_second = asyncio.Event()
+
+    class FirstRunner:
+        async def run(self, agent, context):
+            first_entered.set()
+            await release_first.wait()
+            return AgentResult(agent.id, "first complete")
+
+    class SecondRunner:
+        async def run(self, agent, context):
+            second_entered.set()
+            await release_second.wait()
+            return AgentResult(agent.id, "second complete")
+
+    first_service = WorkflowExecutionService(
+        FirstRunner(),
+        repository,
+        max_concurrent_agents=1,
+        lease_ttl_seconds=1,
+        lease_heartbeat_interval_seconds=0.02,
+    )
+    second_service = WorkflowExecutionService(
+        SecondRunner(),
+        repository,
+        max_concurrent_agents=1,
+        lease_ttl_seconds=1,
+        lease_heartbeat_interval_seconds=0.02,
+    )
+    first_id = await first_service.start(
+        WorkflowDefinition(
+            name="First process",
+            agents=(Agent("first", "First", "Hold the global slot."),),
+        ),
+        "Run first.",
+    )
+    await asyncio.wait_for(first_entered.wait(), timeout=1)
+
+    second_id = await second_service.start(
+        WorkflowDefinition(
+            name="Second process",
+            agents=(Agent("second", "Second", "Wait for the global slot."),),
+        ),
+        "Run second.",
+    )
+    await asyncio.sleep(0.1)
+    assert not second_entered.is_set()
+    active = [
+        item for item in repository.list_agent_slots()
+        if item["worker_id"] is not None
+    ]
+    assert len(active) == 1
+    assert active[0]["execution_id"] == first_id
+
+    release_first.set()
+    await asyncio.wait_for(second_entered.wait(), timeout=1)
+    release_second.set()
+    for _ in range(200):
+        if (
+            first_service.get(first_id).status == "completed"
+            and second_service.get(second_id).status == "completed"
+        ):
+            break
+        await asyncio.sleep(0.005)
+
+    assert first_service.get(first_id).status == "completed"
+    assert second_service.get(second_id).status == "completed"
+    assert all(item["worker_id"] is None for item in repository.list_agent_slots())
+    repository.engine.dispose()
+
+
+def test_service_rejects_different_cluster_agent_limits(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'different-agent-limits.db'}")
+    WorkflowExecutionService(RecordingRunner(), repository, max_concurrent_agents=2)
+    with pytest.raises(ValueError, match="same cluster-wide limit"):
+        WorkflowExecutionService(
+            RecordingRunner(), repository, max_concurrent_agents=3
+        )
+    repository.engine.dispose()
