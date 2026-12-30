@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, Integer, String, Text, UniqueConstraint, create_engine, select, update, delete
+from sqlalchemy import CheckConstraint, DateTime, Integer, String, Text, UniqueConstraint, create_engine, select, update, delete, exists
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
@@ -986,15 +986,18 @@ class WorkflowRepository:
 
     def interrupt_pending_approvals(self) -> int:
         with self.sessions.begin() as session:
-            records = session.scalars(
-                select(ToolApprovalRecord)
-                .join(
-                    WorkflowExecutionRecord,
+            active_execution = exists(
+                select(WorkflowExecutionRecord.execution_id).where(
                     WorkflowExecutionRecord.execution_id == ToolApprovalRecord.execution_id,
+                    WorkflowExecutionRecord.status.in_(
+                        ("queued", "running", "waiting_for_approval")
+                    ),
                 )
-                .where(
+            )
+            records = session.scalars(
+                select(ToolApprovalRecord).where(
                     ToolApprovalRecord.status == "pending",
-                    WorkflowExecutionRecord.status == "interrupted",
+                    ~active_execution,
                 )
             ).all()
             now = datetime.now(timezone.utc)
