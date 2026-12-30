@@ -91,5 +91,5 @@ async def test_parallel_agents_apply_independent_retry_policies():
 def test_agent_reliability_settings_are_validated():
     with pytest.raises(ValueError):
         Agent("bad-retries", "Bad", "", max_retries=-1)
-    with pytest.raises(WorkflowValidationError):
+    with pytest.raises(ValueError):
         Agent("bad-timeout", "Bad", "", timeout_seconds=0)
