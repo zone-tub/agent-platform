@@ -516,7 +516,8 @@ class WorkflowExecutionService:
                     if record.lease_lost else None
                 ),
             )
-            self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
+            if not record.lease_lost:
+                self.repository.save_execution(record.snapshot, self._definition_data(definition), record.owner_id)
             raise
         except ToolTranscriptRecoveryError as exc:
             record.snapshot = ExecutionSnapshot(
