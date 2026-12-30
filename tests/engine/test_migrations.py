@@ -14,7 +14,7 @@ def test_initial_migration_creates_workflow_tables(tmp_path):
     engine = create_engine(database_url)
     try:
         inspector = inspect(engine)
-        assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events"}.issubset(
+        assert {"alembic_version", "workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals"}.issubset(
             set(inspector.get_table_names())
         )
         assert {"ix_workflow_executions_workflow_name", "ix_workflow_executions_status"}.issubset(
@@ -34,8 +34,37 @@ def test_initial_migration_can_be_downgraded(tmp_path):
 
     engine = create_engine(database_url)
     try:
-        assert not {"workflow_definitions", "workflow_executions", "workflow_events"}.intersection(
+        assert not {"workflow_definitions", "workflow_executions", "workflow_events", "tool_approvals"}.intersection(
             set(inspect(engine).get_table_names())
+        )
+    finally:
+        engine.dispose()
+
+
+
+def test_approval_migration_adds_expected_columns(tmp_path):
+    database_url = f"sqlite:///{tmp_path / 'approvals.db'}"
+    config = Config("alembic.ini")
+    config.set_main_option("sqlalchemy.url", database_url)
+
+    command.upgrade(config, "head")
+
+    engine = create_engine(database_url)
+    try:
+        inspector = inspect(engine)
+        columns = {item["name"] for item in inspector.get_columns("tool_approvals")}
+        assert {
+            "approval_id",
+            "execution_id",
+            "agent_id",
+            "tool_name",
+            "arguments_json",
+            "status",
+            "created_at",
+            "resolved_at",
+        }.issubset(columns)
+        assert {"ix_tool_approvals_execution_id", "ix_tool_approvals_status"}.issubset(
+            {item["name"] for item in inspector.get_indexes("tool_approvals")}
         )
     finally:
         engine.dispose()
