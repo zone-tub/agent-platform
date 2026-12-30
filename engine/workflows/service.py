@@ -66,6 +66,8 @@ class WorkflowExecutionService:
             raise ValueError("max_concurrent_agents must be a positive integer.")
         self.runner = runner
         self.repository = repository or WorkflowRepository()
+        # A new service process cannot resume asyncio tasks from the old process.
+        self.repository.interrupt_incomplete_executions()
         self.max_concurrent_agents = max_concurrent_agents
         self.approval_manager = approval_manager or ApprovalManager(self.repository)
         self._global_semaphore = asyncio.Semaphore(max_concurrent_agents)
