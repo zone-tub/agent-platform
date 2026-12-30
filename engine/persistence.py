@@ -87,6 +87,28 @@ class WorkflowToolInvocationRecord(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class WorkflowAgentTranscriptRecord(Base):
+    __tablename__ = "workflow_agent_transcripts"
+    __table_args__ = (
+        UniqueConstraint(
+            "execution_id", "agent_id", "attempt_index", "sequence",
+            name="uq_workflow_agent_transcript_position",
+        ),
+        CheckConstraint(
+            "attempt_index >= 0 AND sequence >= 0",
+            name="ck_workflow_agent_transcript_position",
+        ),
+    )
+
+    transcript_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    execution_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    agent_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    attempt_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    message_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class WorkflowEventRecord(Base):
     __tablename__ = "workflow_events"
 
@@ -401,6 +423,97 @@ class WorkflowRepository:
                 }
                 for item in records
             )
+
+    def append_agent_transcript_message(
+        self,
+        execution_id: str,
+        agent_id: str,
+        attempt_index: int,
+        sequence: int,
+        message: dict[str, Any],
+        created_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Append one immutable model/tool message at a stable transcript position."""
+        if isinstance(attempt_index, bool) or not isinstance(attempt_index, int) or attempt_index < 0:
+            raise ValueError("attempt_index must be a non-negative integer.")
+        if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 0:
+            raise ValueError("sequence must be a non-negative integer.")
+        serialized = json.dumps(
+            message, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            allow_nan=False, default=str,
+        )
+        with self.sessions.begin() as session:
+            record = session.scalar(
+                select(WorkflowAgentTranscriptRecord).where(
+                    WorkflowAgentTranscriptRecord.execution_id == execution_id,
+                    WorkflowAgentTranscriptRecord.agent_id == agent_id,
+                    WorkflowAgentTranscriptRecord.attempt_index == attempt_index,
+                    WorkflowAgentTranscriptRecord.sequence == sequence,
+                )
+            )
+            if record is not None:
+                if record.message_json != serialized:
+                    raise ValueError(
+                        "Transcript position already exists with different message content."
+                    )
+                return {
+                    "transcript_id": record.transcript_id,
+                    "execution_id": record.execution_id,
+                    "agent_id": record.agent_id,
+                    "attempt_index": record.attempt_index,
+                    "sequence": record.sequence,
+                    "message": json.loads(record.message_json),
+                    "created_at": record.created_at,
+                }
+            record = WorkflowAgentTranscriptRecord(
+                transcript_id=str(uuid.uuid4()),
+                execution_id=execution_id,
+                agent_id=agent_id,
+                attempt_index=attempt_index,
+                sequence=sequence,
+                message_json=serialized,
+                created_at=created_at or datetime.now(timezone.utc),
+            )
+            session.add(record)
+            session.flush()
+            return {
+                "transcript_id": record.transcript_id,
+                "execution_id": record.execution_id,
+                "agent_id": record.agent_id,
+                "attempt_index": record.attempt_index,
+                "sequence": record.sequence,
+                "message": json.loads(record.message_json),
+                "created_at": record.created_at,
+            }
+
+    def list_agent_transcript(
+        self, execution_id: str, agent_id: str, attempt_index: int
+    ) -> tuple[dict[str, Any], ...]:
+        if isinstance(attempt_index, bool) or not isinstance(attempt_index, int) or attempt_index < 0:
+            raise ValueError("attempt_index must be a non-negative integer.")
+        with self.sessions() as session:
+            records = session.scalars(
+                select(WorkflowAgentTranscriptRecord)
+                .where(
+                    WorkflowAgentTranscriptRecord.execution_id == execution_id,
+                    WorkflowAgentTranscriptRecord.agent_id == agent_id,
+                    WorkflowAgentTranscriptRecord.attempt_index == attempt_index,
+                )
+                .order_by(WorkflowAgentTranscriptRecord.sequence)
+            ).all()
+            return tuple({
+                "transcript_id": item.transcript_id,
+                "execution_id": item.execution_id,
+                "agent_id": item.agent_id,
+                "attempt_index": item.attempt_index,
+                "sequence": item.sequence,
+                "message": json.loads(item.message_json),
+                "created_at": (
+                    item.created_at.replace(tzinfo=timezone.utc)
+                    if item.created_at.tzinfo is None
+                    else item.created_at.astimezone(timezone.utc)
+                ),
+            } for item in records)
 
     @staticmethod
     def _tool_invocation_data(record: WorkflowToolInvocationRecord) -> dict[str, Any]:
