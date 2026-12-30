@@ -48,6 +48,19 @@ class WorkflowEventRecord(Base):
     data_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
 
 
+class ToolApprovalRecord(Base):
+    __tablename__ = "tool_approvals"
+
+    approval_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    execution_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    agent_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    arguments_json: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class WorkflowRepository:
     """SQLAlchemy-backed persistence for workflow definitions, runs, and events."""
 
@@ -95,6 +108,56 @@ class WorkflowRepository:
             else:
                 for key, value in values.items():
                     setattr(record, key, value)
+
+    def save_approval(self, approval: Any) -> None:
+        with self.sessions.begin() as session:
+            record = session.get(ToolApprovalRecord, approval.approval_id)
+            values = {
+                "execution_id": approval.execution_id,
+                "agent_id": approval.agent_id,
+                "tool_name": approval.tool_name,
+                "arguments_json": json.dumps(approval.arguments, default=str),
+                "status": approval.status,
+                "created_at": approval.created_at,
+                "resolved_at": approval.resolved_at,
+            }
+            if record is None:
+                session.add(ToolApprovalRecord(approval_id=approval.approval_id, **values))
+            else:
+                for key, value in values.items():
+                    setattr(record, key, value)
+
+    def get_approvals(self, execution_id: str) -> tuple[dict[str, Any], ...]:
+        with self.sessions() as session:
+            records = session.scalars(
+                select(ToolApprovalRecord)
+                .where(ToolApprovalRecord.execution_id == execution_id)
+                .order_by(ToolApprovalRecord.created_at, ToolApprovalRecord.approval_id)
+            ).all()
+            return tuple(
+                {
+                    "approval_id": item.approval_id,
+                    "execution_id": item.execution_id,
+                    "agent_id": item.agent_id,
+                    "tool_name": item.tool_name,
+                    "arguments": json.loads(item.arguments_json),
+                    "status": item.status,
+                    "created_at": item.created_at,
+                    "resolved_at": item.resolved_at,
+                }
+                for item in records
+            )
+
+    def interrupt_pending_approvals(self) -> int:
+        with self.sessions.begin() as session:
+            records = session.scalars(
+                select(ToolApprovalRecord).where(ToolApprovalRecord.status == "pending")
+            ).all()
+            now = datetime.now().astimezone()
+            for record in records:
+                record.status = "interrupted"
+                record.resolved_at = now
+            return len(records)
 
     def save_event(self, execution_id: str, event: RuntimeEvent) -> None:
         with self.sessions.begin() as session:
