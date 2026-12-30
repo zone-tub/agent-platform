@@ -2024,3 +2024,92 @@ def test_service_rejects_different_cluster_agent_limits(tmp_path):
             RecordingRunner(), repository, max_concurrent_agents=3
         )
     repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_startup_recovery_automatically_resumes_safe_interrupted_runs(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'automatic-recovery.db'}")
+    started_at = datetime.now(timezone.utc)
+    execution_id = "recover-safe-run"
+    definition = {
+        "name": "Automatic recovery",
+        "mode": "sequential",
+        "agents": [{
+            "id": "writer",
+            "name": "Writer",
+            "instructions": "Finish the report.",
+            "tools": [],
+            "depends_on": [],
+            "max_retries": 0,
+        }],
+    }
+    repository.save_execution(
+        ExecutionSnapshot(
+            execution_id=execution_id,
+            workflow_name="Automatic recovery",
+            status="interrupted",
+            task="Finish the report",
+            started_at=started_at,
+            finished_at=started_at,
+            error="Previous worker stopped.",
+        ),
+        definition,
+        owner_id="recovery-owner",
+    )
+
+    service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+    report = await service.recover_interrupted_executions()
+
+    assert report == {"resumed": [{"execution_id": execution_id}], "skipped": []}
+    for _ in range(100):
+        snapshot = service.get(execution_id)
+        if snapshot.status in {"completed", "failed", "interrupted"}:
+            break
+        await asyncio.sleep(0.005)
+    assert service.get(execution_id).status == "completed"
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_startup_recovery_leaves_unsafe_tool_workflows_interrupted(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'automatic-recovery-unsafe.db'}")
+    started_at = datetime.now(timezone.utc)
+    execution_id = "recover-unsafe-run"
+    definition = {
+        "name": "Unsafe automatic recovery",
+        "mode": "sequential",
+        "agents": [{
+            "id": "publisher",
+            "name": "Publisher",
+            "instructions": "Publish the report.",
+            "tools": ["publish"],
+            "depends_on": [],
+            "max_retries": 0,
+        }],
+    }
+    repository.save_execution(
+        ExecutionSnapshot(
+            execution_id=execution_id,
+            workflow_name="Unsafe automatic recovery",
+            status="interrupted",
+            task="Publish the report",
+            started_at=started_at,
+            finished_at=started_at,
+            error="Previous worker stopped.",
+        ),
+        definition,
+        owner_id="recovery-owner",
+    )
+
+    service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+    report = await service.recover_interrupted_executions()
+
+    assert report["resumed"] == []
+    assert report["skipped"][0]["execution_id"] == execution_id
+    assert "does not support strict tool transcript recovery" in report["skipped"][0]["reason"]
+    assert service.get(execution_id).status == "interrupted"
+    repository.engine.dispose()
