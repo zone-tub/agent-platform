@@ -172,7 +172,7 @@ def create_app(
     repository = workflow_service.repository if workflow_service is not None else None
     if repository is not None:
         for record in key_records.values():
-            repository.save_api_key(record)
+            repository.save_api_key(record, only_if_missing=True)
         persisted_records = repository.list_api_keys()
         key_records = {record["key_id"]: record for record in persisted_records}
     application.state.api_key_repository = repository
