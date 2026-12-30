@@ -360,6 +360,12 @@ class WorkflowExecutionService:
                 results=record.snapshot.results,
                 error="Worker lease was lost before execution could start.",
             )
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    record.snapshot.execution_id, record.lease_worker_id
+                )
+            for queue in tuple(record.subscribers):
+                await queue.put(None)
             return
         heartbeat_task = asyncio.create_task(
             self._heartbeat_execution_lease(record),
