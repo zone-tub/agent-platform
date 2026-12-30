@@ -77,7 +77,9 @@ The model provider currently supports OpenAI-compatible chat completion APIs. Th
 - Per-agent tool allowlists and global tool permissions
 - Approval gates for sensitive tools
 - Runtime events and FastAPI health endpoint
-- Workflow execution IDs, status tracking, cancellation, and event streaming
+- Workflow execution IDs, status tracking, cancellation, and live event streaming
+- Per-agent execution durations, attempt timing, retry timing, and failure timing in runtime events
+- Queryable persisted workflow event history through the HTTP API
 - Persistent workflow definitions, execution snapshots, agent outputs, and runtime events
 
 Tool-calling agents use the `tools` tuple on `Agent`. Register each tool in a `ToolRegistry`, configure `ToolPermissions`, and pass the registry, permissions, and a `ToolExecutor` to `LLMRunner`. Tools can declare JSON-schema parameters through `Tool.parameters`.
@@ -108,6 +110,7 @@ The API exposes workflow execution endpoints when a `WorkflowExecutionService` i
 - `GET /workflows/runs?limit=50` returns persisted execution history.
 - `GET /workflows/runs/{execution_id}` returns status and completed agent results.
 - `GET /workflows/runs/{execution_id}/events` streams runtime events using SSE.
+- `GET /workflows/runs/{execution_id}/events/history` returns the persisted event timeline as JSON.
 - `DELETE /workflows/runs/{execution_id}` requests cancellation.
 
 ## Persistent workflow storage
