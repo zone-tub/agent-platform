@@ -308,6 +308,14 @@ async def test_tool_specific_approval_roles_are_enforced():
         tool_approval_roles={"deploy_production": ["release-manager"]},
     )
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        analyst_headers = {"Authorization": "Bearer analyst-key-with-more-than-32-characters"}
+        manager_headers = {"Authorization": "Bearer release-admin-key-with-more-than-32-chars"}
+        hidden = await client.get(
+            f"/workflows/runs/{execution_id}/approvals", headers=analyst_headers
+        )
+        visible = await client.get(
+            f"/workflows/runs/{execution_id}/approvals", headers=manager_headers
+        )
         denied = await client.post(
             f"/workflows/approvals/{requests[0].approval_id}/decision",
             headers={"Authorization": "Bearer analyst-key-with-more-than-32-characters"},
@@ -319,5 +327,7 @@ async def test_tool_specific_approval_roles_are_enforced():
             json={"approved": True},
         )
 
+    assert hidden.status_code == 200 and hidden.json() == []
+    assert visible.status_code == 200 and len(visible.json()) == 1
     assert denied.status_code == 403
     assert allowed.status_code == 200
