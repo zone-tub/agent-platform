@@ -796,6 +796,7 @@ async def test_workflow_api_requires_authentication_and_enforces_owner_isolation
     ) as client:
         no_auth = await client.post(
             "/workflows/runs",
+            headers={"Authorization": ""},
             json={
                 "name": "Private workflow",
                 "task": "Run privately",
