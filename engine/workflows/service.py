@@ -700,4 +700,23 @@ class WorkflowExecutionService:
             return False
         record.task_handle.cancel()
         await asyncio.gather(record.task_handle, return_exceptions=True)
+        if record.snapshot.status in {"queued", "running", "waiting_for_approval"}:
+            active = record.snapshot
+            record.snapshot = ExecutionSnapshot(
+                execution_id=active.execution_id,
+                workflow_name=active.workflow_name,
+                workflow_version=active.workflow_version,
+                status="cancelled",
+                task=active.task,
+                started_at=active.started_at,
+                finished_at=datetime.now(timezone.utc),
+                results=active.results,
+            )
+            self.repository.save_execution(
+                record.snapshot, record.definition_data, record.owner_id
+            )
+            if record.lease_worker_id is not None:
+                self.repository.release_execution_lease(
+                    execution_id, record.lease_worker_id
+                )
         return True
