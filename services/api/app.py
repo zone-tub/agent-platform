@@ -5,9 +5,15 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from engine.agents.base import Agent
+from engine.agents.base import Agent, AgentCondition
 from engine.runtime import create_default_workflow_service
 from engine.workflows import WorkflowDefinition, WorkflowExecutionService, WorkflowMode
+
+
+class AgentConditionRequest(BaseModel):
+    source_agent_id: str
+    field_path: str
+    equals: Any
 
 
 class AgentRequest(BaseModel):
@@ -18,6 +24,7 @@ class AgentRequest(BaseModel):
     tools: list[str] = Field(default_factory=list)
     max_retries: int = Field(default=0, ge=0)
     timeout_seconds: float | None = Field(default=None, gt=0)
+    condition: AgentConditionRequest | None = None
 
 
 class WorkflowRunRequest(BaseModel):
@@ -55,6 +62,14 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
                     tools=tuple(item.tools),
                     max_retries=item.max_retries,
                     timeout_seconds=item.timeout_seconds,
+                    condition=(
+                        AgentCondition(
+                            source_agent_id=item.condition.source_agent_id,
+                            field_path=item.condition.field_path,
+                            equals=item.condition.equals,
+                        )
+                        if item.condition is not None else None
+                    ),
                 )
                 for item in request.agents
             ),
