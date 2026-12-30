@@ -439,3 +439,55 @@ async def test_tool_specific_approval_roles_are_enforced():
     assert visible.status_code == 200 and len(visible.json()) == 1
     assert denied.status_code == 404
     assert allowed.status_code == 200
+
+
+
+@pytest.mark.asyncio
+async def test_api_key_activation_and_expiration_windows():
+    from datetime import datetime, timedelta, timezone
+
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    class EmptyRunner:
+        async def run(self, agent, context):
+            return AgentResult(agent.id, "done")
+
+    now = datetime.now(timezone.utc)
+    active_key = "active-api-key-with-more-than-32-characters"
+    future_key = "future-api-key-with-more-than-32-characters"
+    expired_key = "expired-api-key-with-more-than-32-characters"
+    app = create_app(
+        WorkflowExecutionService(EmptyRunner()),
+        api_keys={
+            active_key: {"subject": "active-user", "roles": [], "not_before": (now - timedelta(minutes=1)).isoformat(), "expires_at": (now + timedelta(minutes=5)).isoformat()},
+            future_key: {"subject": "future-user", "roles": [], "not_before": (now + timedelta(minutes=5)).isoformat()},
+            expired_key: {"subject": "expired-user", "roles": [], "expires_at": (now - timedelta(minutes=1)).isoformat()},
+        },
+    )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        active = await client.get("/workflows/runs", headers={"Authorization": f"Bearer {active_key}"})
+        future = await client.get("/workflows/runs", headers={"Authorization": f"Bearer {future_key}"})
+        expired = await client.get("/workflows/runs", headers={"Authorization": f"Bearer {expired_key}"})
+
+    assert active.status_code == 200
+    assert future.status_code == 401
+    assert expired.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "validity",
+    [
+        {"not_before": "not-a-date"},
+        {"expires_at": "2027-01-01T00:00:00"},
+        {"not_before": "2027-01-02T00:00:00Z", "expires_at": "2027-01-01T00:00:00Z"},
+        {"expires_at": None},
+    ],
+)
+def test_api_key_rejects_invalid_lifecycle_configuration(validity):
+    from services.api.app import create_app
+
+    token = "invalid-lifecycle-key-with-more-than-32-chars"
+    with pytest.raises(ValueError):
+        create_app(api_keys={token: {"subject": "user-1", "roles": [], **validity}})
