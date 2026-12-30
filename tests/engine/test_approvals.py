@@ -54,11 +54,15 @@ async def test_workflow_pauses_until_approval_then_resumes():
         await asyncio.sleep(0.005)
 
     assert requests is not None and len(requests) == 1
-    assert service.get(execution_id).status == "running"
+    assert service.get(execution_id).status == "waiting_for_approval"
     assert requests[0].status == "pending"
+    assert "tool.approval.requested" in [
+        event.name for event in service.events(execution_id)
+    ]
 
     decision = await service.decide_approval(requests[0].approval_id, True)
     assert decision is not None and decision.status == "approved"
+    assert service.get(execution_id).status == "running"
 
     for _ in range(100):
         snapshot = service.get(execution_id)
@@ -154,3 +158,27 @@ async def test_approval_api_requires_token_and_exposes_pending_decisions():
 
     assert decided.status_code == 200
     assert decided.json()["status"] == "approved"
+
+
+
+@pytest.mark.asyncio
+async def test_cancelled_approval_is_retained_in_history():
+    manager = ApprovalManager()
+    waiting = asyncio.create_task(
+        manager.request("run-cancel", "worker", "publish", {"item": "draft"})
+    )
+    for _ in range(100):
+        requests = manager.list_for_execution("run-cancel")
+        if requests:
+            break
+        await asyncio.sleep(0)
+
+    assert len(requests) == 1
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+
+    history = manager.list_for_execution("run-cancel")
+    assert len(history) == 1
+    assert history[0].status == "cancelled"
+    assert manager.decide(history[0].approval_id, True) is None
