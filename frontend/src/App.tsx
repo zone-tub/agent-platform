@@ -42,6 +42,13 @@ function Studio(){
  const [leftOpen,setLeftOpen]=useState(true); const [rightOpen,setRightOpen]=useState(true);
  const [tab,setTab]=useState<"nodes"|"templates">("nodes");
  const [name,setName]=useState("Research & insight pipeline"); const [saved,setSaved]=useState(true);
+ const [connectionOpen,setConnectionOpen]=useState(false);
+ const [apiBaseUrl,setApiBaseUrl]=useState(()=>localStorage.getItem("agent-platform-api-url")??"http://127.0.0.1:8000");
+ const [apiKey,setApiKey]=useState("");
+ const [task,setTask]=useState("Research the topic and provide a concise, structured summary.");
+ const [connectionStatus,setConnectionStatus]=useState<"disconnected"|"checking"|"connected"|"error">("disconnected");
+ const [execution,setExecution]=useState<{id:string;status:string;error?:string}|null>(null);
+ const [running,setRunning]=useState(false);
  const {screenToFlowPosition,fitView}=useReactFlow<WorkflowNode>();
  const selected=nodes.find(n=>n.id===selectedId)??null;
  const filtered=useMemo(()=>palette.filter(p=>(p.title+" "+p.description).toLowerCase().includes(query.toLowerCase())),[query]);
@@ -57,10 +64,56 @@ function Studio(){
  const exportJson=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({name,nodes,edges},null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="agent-workflow.json";a.click();URL.revokeObjectURL(url);notify("Workflow JSON exported");};
  const duplicate=()=>{if(!selected)return;const copy={...selected,id:selected.id+"-copy-"+Date.now(),position:{x:selected.position.x+45,y:selected.position.y+65}};setNodes(current=>[...current,copy]);setSelectedId(copy.id);};
  const remove=()=>{setNodes(current=>current.filter(n=>n.id!==selectedId));setEdges(current=>current.filter(e=>e.source!==selectedId&&e.target!==selectedId));setSelectedId(null);};
+ const apiUrl=(path:string)=>apiBaseUrl.trim().replace(/\/+$/,"")+path;
+ const connectApi=async()=>{
+  if(!apiBaseUrl.trim()||!apiKey.trim()){notify("Enter the API URL and bearer key first");return;}
+  setConnectionStatus("checking");
+  try{
+   const response=await fetch(apiUrl("/workflows/runs?limit=1"),{headers:{Authorization:"Bearer "+apiKey}});
+   if(!response.ok)throw new Error(response.status===401?"API key was rejected":response.status===503?"API authentication or runtime is not configured":`API returned ${response.status}`);
+   localStorage.setItem("agent-platform-api-url",apiBaseUrl.trim().replace(/\/+$/,""));
+   setConnectionStatus("connected");notify("Connected to Agent Platform API");
+  }catch(error){setConnectionStatus("error");notify(error instanceof Error?error.message:"Could not connect to API");}
+ };
+ const runWorkflow=async()=>{
+  if(!apiKey.trim()){notify("Add your bearer API key in connection settings");return;}
+  if(!task.trim()){notify("Enter a task for this workflow");return;}
+  const agentNodes=nodes.filter(node=>node.data.kind==="agent");
+  if(!agentNodes.length){notify("Add at least one AI agent before running");return;}
+  const agentIds=new Set(agentNodes.map(node=>node.id));
+  const agents=agentNodes.map(node=>({
+   id:node.id,name:node.data.title.trim()||node.id,
+   instructions:node.data.prompt?.trim()||node.data.description||"Complete the workflow task.",
+   model:node.data.model&&node.data.model!=="custom"?node.data.model:undefined,
+   depends_on:edges.filter(edge=>agentIds.has(edge.source)&&agentIds.has(edge.target)&&edge.target===node.id).map(edge=>edge.source)
+  }));
+  setRunning(true);setExecution(null);
+  try{
+   const response=await fetch(apiUrl("/workflows/runs"),{
+    method:"POST",headers:{Authorization:"Bearer "+apiKey,"Content-Type":"application/json"},
+    body:JSON.stringify({name:name.trim()||"Untitled workflow",task:task.trim(),mode:"graph",agents})
+   });
+   const payload=await response.json().catch(()=>({}));
+   if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Workflow request failed (${response.status})`);
+   const executionId=String(payload.execution_id);
+   setExecution({id:executionId,status:"queued"});notify("Workflow execution started");
+   for(let attempt=0;attempt<120;attempt++){
+    await new Promise(resolve=>window.setTimeout(resolve,1000));
+    const statusResponse=await fetch(apiUrl("/workflows/runs/"+encodeURIComponent(executionId)),{headers:{Authorization:"Bearer "+apiKey}});
+    const statusPayload=await statusResponse.json().catch(()=>({}));
+    if(!statusResponse.ok)throw new Error(typeof statusPayload.detail==="string"?statusPayload.detail:`Could not read execution (${statusResponse.status})`);
+    setExecution({id:executionId,status:statusPayload.status,error:statusPayload.error??undefined});
+    if(["completed","failed","cancelled","timed_out","interrupted"].includes(statusPayload.status)){
+     notify(statusPayload.status==="completed"?"Workflow completed":`Workflow ${statusPayload.status}`);break;
+    }
+   }
+  }catch(error){notify(error instanceof Error?error.message:"Workflow execution failed");}
+  finally{setRunning(false);}
+ };
  return <div className="app-shell">
   <header className="topbar"><div className="brand-lockup"><div className="brand-mark"><Workflow size={19}/></div><span className="brand-name">agent<span>platform</span></span><span className="brand-divider"/><span className="workspace-label">WORKSPACE <ChevronDown size={12}/></span></div>
    <div className="top-center"><span className="breadcrumb-muted">Workflows</span><span className="crumb-slash">/</span><input aria-label="Workflow name" value={name} onChange={e=>setName(e.target.value)}/></div>
-   <div className="top-actions"><span className="save-state"><span className={"save-dot"+(saved?"":" unsaved")}/>{saved?"Saved":"Unsaved changes"}</span><button className="icon-button" title="Help"><CircleHelp size={17}/></button><button className="icon-button" title="Settings"><Settings2 size={17}/></button><div className="avatar">D</div></div>
+   <div className="top-actions"><span className="save-state"><span className={"save-dot"+(saved?"":" unsaved")}/>{saved?"Saved":"Unsaved changes"}</span><button className="icon-button" title="Help"><CircleHelp size={17}/></button><button className="icon-button" title="API connection settings" onClick={()=>setConnectionOpen(true)}><Settings2 size={17}/></button><div className="avatar">D</div></div>
   </header>
   <div className="studio-layout">
    {leftOpen&&<aside className="left-panel"><div className="panel-heading"><div><span className="eyebrow">BUILD</span><h2>Components</h2></div><button className="icon-button" onClick={()=>setLeftOpen(false)} title="Collapse panel"><PanelLeftClose size={16}/></button></div>
@@ -82,7 +135,20 @@ function Studio(){
     </div>:<div className="inspector-empty"><div className="empty-icon"><Command size={20}/></div><strong>Select a node</strong><p>Choose a block on the canvas to inspect and configure its settings.</p></div>}
    </aside>}
   </div>
-  <div className="floating-runbar"><div className="runbar-info"><span className="runbar-icon"><Activity size={15}/></span><div><strong>Workflow draft</strong><small>Ready to configure</small></div></div><button className="run-button" onClick={()=>notify("Execution connection is the next integration milestone")}><Play size={14} fill="currentColor"/> Run workflow</button><button className="save-button" onClick={save}><Save size={14}/> Save</button><button className="export-button" onClick={exportJson} title="Export workflow JSON"><Download size={15}/></button></div>
+  <div className="floating-runbar"><div className="runbar-info"><span className="runbar-icon"><Activity size={15}/></span><div><strong>Workflow draft</strong><small>Ready to configure</small></div></div><button className="run-button" disabled={running} onClick={()=>setConnectionOpen(true)}><Play size={14} fill="currentColor"/> {running?"Running…":"Run workflow"}</button><button className="save-button" onClick={save}><Save size={14}/> Save</button><button className="export-button" onClick={exportJson} title="Export workflow JSON"><Download size={15}/></button></div>
+  {connectionOpen&&<div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget&&!running)setConnectionOpen(false);}}>
+   <section className="connection-modal" role="dialog" aria-modal="true" aria-labelledby="connection-title">
+    <div className="modal-heading"><div><span className="eyebrow">ENGINE CONNECTION</span><h2 id="connection-title">Run workflow</h2></div><button className="icon-button" onClick={()=>setConnectionOpen(false)} disabled={running} aria-label="Close"><span>×</span></button></div>
+    <p className="modal-description">Connect to your FastAPI server, then submit the agent nodes on this canvas as a graph workflow.</p>
+    <div className="field-group"><label htmlFor="api-url">API BASE URL</label><input id="api-url" value={apiBaseUrl} onChange={event=>{setApiBaseUrl(event.target.value);setConnectionStatus("disconnected");}} placeholder="http://127.0.0.1:8000"/></div>
+    <div className="field-group"><label htmlFor="api-key">BEARER API KEY</label><input id="api-key" type="password" autoComplete="off" value={apiKey} onChange={event=>{setApiKey(event.target.value);setConnectionStatus("disconnected");}} placeholder="Paste your API key"/></div>
+    <div className="connection-line"><span className={"connection-indicator "+connectionStatus}/>{connectionStatus==="connected"?"API connection verified":connectionStatus==="checking"?"Checking API…":connectionStatus==="error"?"Connection failed":"Not connected"}<button className="secondary-action" disabled={connectionStatus==="checking"||running} onClick={connectApi}>Test connection</button></div>
+    <div className="field-group task-field"><label htmlFor="workflow-task">WORKFLOW TASK</label><textarea id="workflow-task" rows={3} value={task} onChange={event=>setTask(event.target.value)} placeholder="What should the agents accomplish?"/></div>
+    <div className="integration-note">Only AI agent nodes are submitted. Trigger, tool, condition and output blocks remain visual-only in this integration milestone. Agent-to-agent connections become execution dependencies.</div>
+    {execution&&<div className="execution-status"><span>Latest run</span><strong>{execution.status}</strong><small>{execution.id}</small>{execution.error&&<p>{execution.error}</p>}</div>}
+    <div className="modal-actions"><button className="secondary-action" onClick={()=>setConnectionOpen(false)} disabled={running}>Close</button><button className="run-button" disabled={running||!apiKey.trim()||!task.trim()} onClick={runWorkflow}>{running?"Executing…":"Start execution"} <Play size={13} fill="currentColor"/></button></div>
+   </section>
+  </div>}
   {toast&&<div className="toast"><Check size={15}/>{toast}</div>}
  </div>;
 }

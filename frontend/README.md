@@ -27,5 +27,27 @@ Open http://localhost:5173.
 - Export the current workflow graph as JSON
 - Canvas zoom, pan, fit-to-view and minimap
 
-## Integration status
-This is the frontend foundation. Workflow execution, API-backed persistence, authentication, and live event monitoring will be connected in subsequent milestones. The Run workflow action currently explains that execution integration is not connected yet; it does not send a request to the backend.
+## Connect to the API
+
+Start the FastAPI server from the repository root:
+
+```bash
+uvicorn services.api.app:app --reload
+```
+
+Configure a development API key in the server environment (the value must be at least 32 characters):
+
+```powershell
+$env:AGENT_PLATFORM_API_KEYS = '{"replace-with-a-long-random-key":{"subject":"local-user","roles":["user"]}}'
+```
+
+Open the studio, select the settings icon, enter the API base URL (normally `http://127.0.0.1:8000`), paste the bearer key, and test the connection. The key is kept in page memory and is not written to browser storage. Only the API base URL is remembered locally.
+
+Set `AGENT_PLATFORM_CORS_ORIGINS` to a comma-separated list of exact frontend origins when hosting the UI separately. The development defaults allow `http://localhost:5173` and `http://127.0.0.1:5173`. Do not use wildcard origins.
+
+## Execution integration boundary
+
+- The Run workflow action submits AI agent nodes to `POST /workflows/runs` and polls `GET /workflows/runs/{execution_id}` for status.
+- Direct connections between AI agent nodes become graph dependencies.
+- Trigger, tool, condition, and output nodes are currently visual-only; they are not submitted as executable engine steps.
+- Live event streaming, approvals, and API-backed draft persistence are not part of this milestone.

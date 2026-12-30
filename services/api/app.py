@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -128,11 +129,31 @@ def create_app(
     tool_approval_roles: dict[str, list[str]] | None = None,
     approval_redacted_fields: set[str] | None = None,
     auto_resume_interrupted: bool = True,
+    cors_origins: list[str] | None = None,
 ) -> FastAPI:
     application = FastAPI(
         title="Agent Platform API",
         version="0.2.0",
         description="Build and orchestrate collaborative AI agents.",
+    )
+    configured_origins = cors_origins
+    if configured_origins is None:
+        raw_origins = os.environ.get(
+            "AGENT_PLATFORM_CORS_ORIGINS",
+            "http://localhost:5173,http://127.0.0.1:5173",
+        )
+        configured_origins = [origin.strip() for origin in raw_origins.split(",") if origin.strip()]
+    if not isinstance(configured_origins, list) or not all(
+        isinstance(origin, str) and origin.strip() and origin != "*"
+        for origin in configured_origins
+    ):
+        raise ValueError("CORS origins must be a list of explicit, non-empty origins; wildcard origins are not allowed.")
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=configured_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
     )
     application.state.workflow_service = workflow_service
     application.state.auto_resume_interrupted = auto_resume_interrupted
