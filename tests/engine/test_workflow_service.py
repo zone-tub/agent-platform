@@ -979,3 +979,46 @@ async def test_approval_resume_preserves_workflow_version(tmp_path):
         await asyncio.sleep(0.005)
     assert service.get(second_id).status == "completed"
     assert service.get(second_id).workflow_version == 2
+
+@pytest.mark.asyncio
+async def test_agent_checkpoints_are_persisted_before_workflow_completion(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    second_agent_started = asyncio.Event()
+    finish_second_agent = asyncio.Event()
+
+    class GatedRunner:
+        async def run(self, agent, context):
+            if agent.id == "second":
+                second_agent_started.set()
+                await finish_second_agent.wait()
+            return AgentResult(agent.id, {"completed": agent.id}, {"total_tokens": 7})
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'checkpoints.db'}")
+    service = WorkflowExecutionService(GatedRunner(), repository=repository)
+    definition = WorkflowDefinition(
+        name="Checkpointed workflow",
+        agents=(
+            Agent("first", "First", "Complete first"),
+            Agent("second", "Second", "Wait before completing"),
+        ),
+    )
+
+    execution_id = await service.start(definition, "Persist each completed agent")
+    await asyncio.wait_for(second_agent_started.wait(), timeout=1)
+
+    checkpoints = repository.get_agent_checkpoints(execution_id)
+    assert [item["agent_id"] for item in checkpoints] == ["first"]
+    assert checkpoints[0]["output"] == {"completed": "first"}
+    assert checkpoints[0]["usage"] == {"total_tokens": 7}
+
+    finish_second_agent.set()
+    for _ in range(100):
+        if service.get(execution_id).status == "completed":
+            break
+        await asyncio.sleep(0.005)
+
+    assert service.get(execution_id).status == "completed"
+    assert [item["agent_id"] for item in repository.get_agent_checkpoints(execution_id)] == [
+        "first", "second"
+    ]
