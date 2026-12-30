@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from engine.agents.base import Agent, AgentCondition
 from engine.runtime import create_default_workflow_service
+from engine.execution.errors import WorkflowValidationError
 from engine.workflows import WorkflowDefinition, WorkflowExecutionService, WorkflowMode
 
 
@@ -52,34 +53,34 @@ def create_app(workflow_service: WorkflowExecutionService | None = None) -> Fast
         service = application.state.workflow_service
         if service is None:
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
-        definition = WorkflowDefinition(
-            name=request.name,
-            agents=tuple(
-                Agent(
-                    id=item.id,
-                    name=item.name,
-                    instructions=item.instructions,
-                    model=item.model,
-                    tools=tuple(item.tools),
-                    depends_on=tuple(item.depends_on),
-                    max_retries=item.max_retries,
-                    timeout_seconds=item.timeout_seconds,
-                    condition=(
-                        AgentCondition(
-                            source_agent_id=item.condition.source_agent_id,
-                            field_path=item.condition.field_path,
-                            equals=item.condition.equals,
-                        )
-                        if item.condition is not None else None
-                    ),
-                )
-                for item in request.agents
-            ),
-            mode=request.mode,
-        )
         try:
+            definition = WorkflowDefinition(
+                name=request.name,
+                agents=tuple(
+                    Agent(
+                        id=item.id,
+                        name=item.name,
+                        instructions=item.instructions,
+                        model=item.model,
+                        tools=tuple(item.tools),
+                        depends_on=tuple(item.depends_on),
+                        max_retries=item.max_retries,
+                        timeout_seconds=item.timeout_seconds,
+                        condition=(
+                            AgentCondition(
+                                source_agent_id=item.condition.source_agent_id,
+                                field_path=item.condition.field_path,
+                                equals=item.condition.equals,
+                            )
+                            if item.condition is not None else None
+                        ),
+                    )
+                    for item in request.agents
+                ),
+                mode=request.mode,
+            )
             execution_id = await service.start(definition, request.task)
-        except ValueError as exc:
+        except (ValueError, WorkflowValidationError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"execution_id": execution_id, "status": "queued"}
 
