@@ -41,13 +41,10 @@ class GraphExecutor(SequentialExecutor):
                     raise WorkflowValidationError("Workflow dependencies contain a cycle or unresolved dependency.")
 
                 async def execute(agent: Agent) -> tuple[str, AgentResult | None]:
-                    context = AgentContext(
-                        task=task,
-                        state={
-                            "agent_outputs": dict(outputs),
-                            "previous_output": next(reversed(outputs.values()), None),
-                        },
-                    )
+                    state = dict(outputs)
+                    state["agent_outputs"] = dict(outputs)
+                    state["previous_output"] = next(reversed(outputs.values()), None)
+                    context = AgentContext(task=task, state=state)
                     if not self._condition_matches(agent, context):
                         await self._emit(
                             "agent.skipped",
