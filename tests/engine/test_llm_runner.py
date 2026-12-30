@@ -521,3 +521,219 @@ async def test_llm_runner_rejects_transcript_for_different_agent_input(tmp_path)
             context,
         )
     repository.engine.dispose()
+
+
+def _saved_tool_call_transcript(repository, execution_id, agent_id, task, tool_name, arguments):
+    import json
+
+    initial_message = {
+        "role": "user",
+        "content": (
+            f"Task:\n{task}\n\n"
+            "Previous workflow output:\nNo previous output.\n\n"
+            "All completed agent outputs (JSON):\n{}"
+        ),
+    }
+    assistant_message = {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{
+            "id": "crash-call-1",
+            "type": "function",
+            "function": {
+                "name": tool_name,
+                "arguments": json.dumps(arguments),
+            },
+        }],
+    }
+    repository.append_agent_transcript_message(
+        execution_id, agent_id, 0, 0, initial_message
+    )
+    repository.append_agent_transcript_message(
+        execution_id, agent_id, 0, 1, assistant_message
+    )
+
+
+@pytest.mark.asyncio
+async def test_replay_executes_call_saved_before_invocation_was_prepared(tmp_path):
+    from engine.persistence import WorkflowRepository
+    from engine.providers.base import ProviderResponse
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'before-prepare.db'}")
+    _saved_tool_call_transcript(
+        repository, "before-prepare", "worker", "Run the saved operation.",
+        "perform", {"value": "safe"},
+    )
+    calls = []
+
+    class Provider:
+        async def complete(self, *, messages, **kwargs):
+            assert messages[-1]["role"] == "tool"
+            return ProviderResponse(content="Recovered safely.")
+
+    registry = ToolRegistry()
+    registry.register(Tool("perform", "Perform work.", lambda value: calls.append(value) or {"value": value}))
+    permissions = ToolPermissions(frozenset({"perform"}))
+    runner = LLMRunner(
+        Provider(), "test-model", tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions), permissions=permissions,
+    )
+    context = AgentContext("Run the saved operation.")
+    context.state.update({
+        "tool_invocation_repository": repository,
+        "execution_id": "before-prepare",
+        "_agent_attempt": 0,
+        "resume_tool_transcript": True,
+    })
+
+    result = await runner.run(
+        Agent("worker", "Worker", "Perform it.", tools=("perform",)),
+        context,
+    )
+
+    assert result.output == "Recovered safely."
+    assert calls == ["safe"]
+    invocation = repository.list_tool_invocations("before-prepare", "worker")[0]
+    assert invocation["status"] == "succeeded"
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_crash_after_handler_before_result_persistence_blocks_non_idempotent_replay(tmp_path):
+    from engine.persistence import WorkflowRepository
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+    from engine.tools.executor import ToolInvocationRecoveryError
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'crash-after-handler.db'}")
+    _saved_tool_call_transcript(
+        repository, "crash-after-handler", "worker", "Perform the operation.",
+        "perform", {"value": "once"},
+    )
+    calls = []
+    complete = repository.complete_tool_invocation
+
+    def fail_result_persistence(*args, **kwargs):
+        raise OSError("simulated crash before result persistence")
+
+    repository.complete_tool_invocation = fail_result_persistence
+    registry = ToolRegistry()
+    registry.register(Tool(
+        "perform", "Perform work.",
+        lambda value: calls.append(value) or {"value": value},
+    ))
+    permissions = ToolPermissions(frozenset({"perform"}))
+    runner = LLMRunner(
+        object(), "test-model", tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions), permissions=permissions,
+    )
+
+    def make_context():
+        context = AgentContext("Perform the operation.")
+        context.state.update({
+            "tool_invocation_repository": repository,
+            "execution_id": "crash-after-handler",
+            "_agent_attempt": 0,
+            "resume_tool_transcript": True,
+        })
+        return context
+
+    with pytest.raises(OSError, match="simulated crash"):
+        await runner.run(
+            Agent("worker", "Worker", "Perform it.", tools=("perform",)),
+            make_context(),
+        )
+    assert calls == ["once"]
+    invocation = repository.list_tool_invocations("crash-after-handler", "worker")[0]
+    assert invocation["status"] == "running"
+
+    repository.complete_tool_invocation = complete
+    with pytest.raises(ToolInvocationRecoveryError, match="no idempotency contract"):
+        await runner.run(
+            Agent("worker", "Worker", "Perform it.", tools=("perform",)),
+            make_context(),
+        )
+    assert calls == ["once"]
+    repository.engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_crash_after_idempotent_side_effect_retries_with_same_key(tmp_path):
+    from engine.persistence import WorkflowRepository
+    from engine.providers.base import ProviderResponse
+    from engine.tools import Tool, ToolExecutor, ToolPermissions, ToolRegistry
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'crash-idempotent.db'}")
+    _saved_tool_call_transcript(
+        repository, "crash-idempotent", "publisher", "Publish the document.",
+        "publish", {"document_id": "doc-42"},
+    )
+    side_effects = {}
+    received_keys = []
+    complete = repository.complete_tool_invocation
+
+    def fail_first_result_persistence(*args, **kwargs):
+        raise OSError("simulated crash after external success")
+
+    repository.complete_tool_invocation = fail_first_result_persistence
+
+    def publish(document_id, request_key):
+        received_keys.append(request_key)
+        if request_key not in side_effects:
+            side_effects[request_key] = {"published": document_id}
+        return side_effects[request_key]
+
+    registry = ToolRegistry()
+    registry.register(Tool(
+        "publish",
+        "Publish a document.",
+        publish,
+        supports_idempotency=True,
+        idempotency_key_parameter="request_key",
+        idempotency_retention_seconds=3600,
+    ))
+    permissions = ToolPermissions(frozenset({"publish"}))
+
+    class Provider:
+        async def complete(self, *, messages, **kwargs):
+            assert messages[-1]["role"] == "tool"
+            return ProviderResponse(content="Published after recovery.")
+
+    runner = LLMRunner(
+        Provider(), "test-model", tool_registry=registry,
+        tool_executor=ToolExecutor(registry, permissions), permissions=permissions,
+    )
+
+    def make_context():
+        context = AgentContext("Publish the document.")
+        context.state.update({
+            "tool_invocation_repository": repository,
+            "execution_id": "crash-idempotent",
+            "_agent_attempt": 0,
+            "resume_tool_transcript": True,
+        })
+        return context
+
+    with pytest.raises(OSError, match="simulated crash"):
+        await runner.run(
+            Agent("publisher", "Publisher", "Publish.", tools=("publish",)),
+            make_context(),
+        )
+    assert len(side_effects) == 1
+    invocation = repository.list_tool_invocations("crash-idempotent", "publisher")[0]
+    assert invocation["status"] == "running"
+
+    repository.complete_tool_invocation = complete
+    result = await runner.run(
+        Agent("publisher", "Publisher", "Publish.", tools=("publish",)),
+        make_context(),
+    )
+
+    assert result.output == "Published after recovery."
+    assert len(received_keys) == 2
+    assert received_keys[0] == received_keys[1]
+    assert len(side_effects) == 1
+    invocation = repository.list_tool_invocations("crash-idempotent", "publisher")[0]
+    assert invocation["status"] == "succeeded"
+    assert invocation["attempt_count"] == 2
+    repository.engine.dispose()
