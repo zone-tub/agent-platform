@@ -100,3 +100,24 @@ async def test_api_event_stream_uses_sse_frame_delimiters():
     assert response.status_code == 200
     assert "\\n\\n" not in response.text
     assert response.text.count("\n\n") >= 1
+
+
+
+def test_runtime_configures_global_agent_concurrency_limit():
+    service = create_default_workflow_service({
+        "AGENT_PLATFORM_MODEL": "local-model",
+        "AGENT_PLATFORM_BASE_URL": "http://localhost:1234/v1",
+        "AGENT_PLATFORM_MAX_CONCURRENT_AGENTS": "7",
+    })
+    assert service is not None
+    assert service.max_concurrent_agents == 7
+
+
+@pytest.mark.parametrize("value", ["zero", "0", "-2"])
+def test_runtime_rejects_invalid_global_agent_concurrency_limit(value):
+    with pytest.raises(ValueError, match="AGENT_PLATFORM_MAX_CONCURRENT_AGENTS"):
+        create_default_workflow_service({
+            "AGENT_PLATFORM_MODEL": "local-model",
+            "AGENT_PLATFORM_BASE_URL": "http://localhost:1234/v1",
+            "AGENT_PLATFORM_MAX_CONCURRENT_AGENTS": value,
+        })
