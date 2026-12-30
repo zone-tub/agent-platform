@@ -528,13 +528,20 @@ class WorkflowRepository:
             return None
 
     def renew_agent_slots(
-        self, worker_id: str, ttl_seconds: float, now: datetime | None = None
+        self,
+        execution_id: str,
+        worker_id: str,
+        ttl_seconds: float,
+        now: datetime | None = None,
     ) -> int:
         timestamp = now or datetime.now(timezone.utc)
         with self.sessions.begin() as session:
             result = session.execute(
                 update(WorkflowAgentSlotRecord)
-                .where(WorkflowAgentSlotRecord.worker_id == worker_id)
+                .where(
+                    WorkflowAgentSlotRecord.execution_id == execution_id,
+                    WorkflowAgentSlotRecord.worker_id == worker_id,
+                )
                 .values(
                     heartbeat_at=timestamp,
                     expires_at=timestamp + timedelta(seconds=ttl_seconds),
