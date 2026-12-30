@@ -570,6 +570,29 @@ def create_app(
             "error": snapshot.error,
         }
 
+    @application.post("/workflows/runs/{execution_id}/resume", tags=["workflows"], status_code=202)
+    async def resume_workflow(
+        execution_id: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate_api_key(authorization)
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        require_execution_owner(service, execution_id, principal)
+        try:
+            resumed = await service.resume(
+                execution_id, owner_id=principal["subject"]
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not resumed:
+            raise HTTPException(
+                status_code=409,
+                detail="Only interrupted workflows can be resumed, and the workflow must not already be active.",
+            )
+        return {"execution_id": execution_id, "status": "queued"}
+
     @application.get("/workflows/runs/{execution_id}/events/history", tags=["workflows"])
     async def get_workflow_event_history(
         execution_id: str,

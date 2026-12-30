@@ -1022,3 +1022,145 @@ async def test_agent_checkpoints_are_persisted_before_workflow_completion(tmp_pa
     assert [item["agent_id"] for item in repository.get_agent_checkpoints(execution_id)] == [
         "first", "second"
     ]
+
+@pytest.mark.asyncio
+async def test_resume_interrupted_workflow_skips_checkpointed_agents(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    second_started = asyncio.Event()
+    hold_second = asyncio.Event()
+
+    class FirstProcessRunner:
+        async def run(self, agent, context):
+            if agent.id == "second":
+                second_started.set()
+                await hold_second.wait()
+            return AgentResult(agent.id, {"agent": agent.id})
+
+    class RecoveryRunner:
+        def __init__(self):
+            self.calls = []
+
+        async def run(self, agent, context):
+            self.calls.append((agent.id, context.state.get("previous_output")))
+            return AgentResult(agent.id, {"agent": agent.id, "resumed": True})
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'resume.db'}")
+    definition = WorkflowDefinition(
+        name="Recoverable workflow",
+        agents=(
+            Agent("first", "First", "Finish first"),
+            Agent("second", "Second", "Finish second"),
+        ),
+    )
+    first_service = WorkflowExecutionService(FirstProcessRunner(), repository=repository)
+    execution_id = await first_service.start(definition, "Resume after interruption", owner_id="owner-a")
+    await asyncio.wait_for(second_started.wait(), timeout=1)
+
+    first_record = first_service._executions[execution_id]
+    first_record.task_handle.cancel()
+    await asyncio.gather(first_record.task_handle, return_exceptions=True)
+    interrupted = ExecutionSnapshot(
+        execution_id=execution_id,
+        workflow_name=definition.name,
+        workflow_version=first_record.snapshot.workflow_version,
+        status="interrupted",
+        task=first_record.snapshot.task,
+        started_at=first_record.snapshot.started_at,
+        finished_at=datetime.now(timezone.utc),
+    )
+    repository.save_execution(
+        interrupted,
+        first_service._definition_data(definition),
+        owner_id="owner-a",
+    )
+
+    recovery_runner = RecoveryRunner()
+    recovery_service = WorkflowExecutionService(recovery_runner, repository=repository)
+    assert await recovery_service.resume(execution_id, owner_id="owner-a") is True
+
+    for _ in range(100):
+        snapshot = recovery_service.get(execution_id)
+        if snapshot.status in {"completed", "failed"}:
+            break
+        await asyncio.sleep(0.005)
+
+    snapshot = recovery_service.get(execution_id)
+    assert snapshot.status == "completed"
+    assert [result.agent_id for result in snapshot.results] == ["first", "second"]
+    assert recovery_runner.calls == [("second", {"agent": "first"})]
+
+
+@pytest.mark.asyncio
+async def test_resume_rejects_workflows_with_tools_to_avoid_replaying_side_effects(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'unsafe-resume.db'}")
+    definition = WorkflowDefinition(
+        name="Tool workflow",
+        agents=(Agent("writer", "Writer", "Write", tools=("publish",)),),
+    )
+    service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+    execution_id = await service.start(definition, "Run tool workflow", owner_id="owner-a")
+
+    for _ in range(100):
+        if service.get(execution_id).status == "completed":
+            break
+        await asyncio.sleep(0.005)
+
+    completed = service.get(execution_id)
+    interrupted = ExecutionSnapshot(
+        execution_id=execution_id,
+        workflow_name=completed.workflow_name,
+        workflow_version=completed.workflow_version,
+        status="interrupted",
+        task=completed.task,
+        started_at=completed.started_at,
+        finished_at=datetime.now(timezone.utc),
+        results=completed.results,
+    )
+    repository.save_execution(
+        interrupted, service._definition_data(definition), owner_id="owner-a"
+    )
+
+    recovery_service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+    with pytest.raises(ValueError, match="tool-calling agents"):
+        await recovery_service.resume(execution_id, owner_id="owner-a")
+    assert recovery_service.get(execution_id).status == "interrupted"
+
+
+@pytest.mark.asyncio
+async def test_resume_is_scoped_to_execution_owner(tmp_path):
+    from engine.persistence import WorkflowRepository
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'owner-resume.db'}")
+    definition = WorkflowDefinition(
+        name="Owned workflow",
+        agents=(Agent("writer", "Writer", "Write"),),
+    )
+    service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+    execution_id = await service.start(definition, "Owner scoped", owner_id="owner-a")
+
+    for _ in range(100):
+        if service.get(execution_id).status == "completed":
+            break
+        await asyncio.sleep(0.005)
+
+    completed = service.get(execution_id)
+    interrupted = ExecutionSnapshot(
+        execution_id=execution_id,
+        workflow_name=completed.workflow_name,
+        workflow_version=completed.workflow_version,
+        status="interrupted",
+        task=completed.task,
+        started_at=completed.started_at,
+        finished_at=datetime.now(timezone.utc),
+        results=completed.results,
+    )
+    repository.save_execution(
+        interrupted, service._definition_data(definition), owner_id="owner-a"
+    )
+
+    recovery_service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+    assert await recovery_service.resume(execution_id, owner_id="owner-b") is False
+    assert recovery_service.get(execution_id).status == "interrupted"
