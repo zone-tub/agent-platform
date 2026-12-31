@@ -24,6 +24,7 @@ Open http://localhost:5173.
 - Connect nodes with workflow edges
 - Configure node names, descriptions, agent model and system instructions
 - Set per-agent retry counts and execution timeouts
+- Set workflow-wide maximum agent concurrency and an optional workflow timeout
 - Select registered, globally permitted tools for each agent from the authenticated runtime catalog
 - Duplicate and delete nodes
 - Save a browser-local draft and export the graph as JSON
