@@ -136,6 +136,7 @@ Optional request timeout (seconds): `AGENT_PLATFORM_MODEL_TIMEOUT` (default: `60
 
 The API exposes workflow execution endpoints when a `WorkflowExecutionService` is available. The exported `app` calls `create_default_workflow_service()` at startup: when `AGENT_PLATFORM_MODEL` and the required provider settings are configured, workflow routes are enabled; otherwise the app remains in health-only mode and workflow-run requests return HTTP 503. Tests and custom deployments can inject a `WorkflowExecutionService` into `create_app`.
 
+- `GET /tools` lists the authenticated runtime's registered tools that are permitted by its global tool allowlist; handler implementations and internal runtime objects are never returned.
 - `POST /workflows/runs` starts a workflow and returns an execution ID.
 - `GET /workflows/definitions/{name}/versions` lists the authenticated owner’s saved versions of a workflow.
 - `GET /workflows/definitions/{name}/versions/{version}` returns one saved definition; another owner’s version is reported as not found.
