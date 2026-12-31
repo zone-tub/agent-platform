@@ -53,4 +53,5 @@ Set `AGENT_PLATFORM_CORS_ORIGINS` to a comma-separated list of exact frontend or
 - Direct connections between AI agent nodes become graph dependencies.
 - Trigger, tool, condition, and output nodes are currently visual-only; they are not submitted as executable engine steps.
 - The UI displays the latest 100 runtime events, can request cancellation, and falls back to status polling if the SSE stream is interrupted.
-- Recent executions can be refreshed and inspected, including saved event history and agent outputs. Approval decisions and API-backed draft persistence are not part of this milestone.
+- Recent executions can be refreshed and inspected, including saved event history and agent outputs.
+- Pending tool approvals can be reviewed and approved or rejected by API keys with the required approval role. Approval arguments are displayed as returned by the API, including server-side redactions. API-backed draft persistence remains a future milestone.

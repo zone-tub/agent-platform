@@ -50,10 +50,15 @@ function Studio(){
  type ExecutionEvent={name:string;timestamp:string;workflow_id:string;agent_id?:string|null;data?:Record<string,unknown>};
  type HistoryRun={execution_id:string;workflow_name:string;status:string;task:string;started_at:string;finished_at:string|null};
  type ExecutionResult={agent_id:string;output:unknown};
+ type ApprovalRequest={approval_id:string;execution_id:string;agent_id:string;tool_name:string;arguments:Record<string,unknown>;status:string;created_at:string;resolved_at:string|null;decided_by:string|null};
  const [execution,setExecution]=useState<{id:string;status:string;error?:string;results?:ExecutionResult[];task?:string}|null>(null);
  const [executionEvents,setExecutionEvents]=useState<ExecutionEvent[]>([]);
  const [recentRuns,setRecentRuns]=useState<HistoryRun[]>([]);
  const [historyLoading,setHistoryLoading]=useState(false);
+ const [approvals,setApprovals]=useState<ApprovalRequest[]>([]);
+ const [approvalsLoading,setApprovalsLoading]=useState(false);
+ const [approvalError,setApprovalError]=useState("");
+ const [decidingApproval,setDecidingApproval]=useState<string|null>(null);
  const [running,setRunning]=useState(false);
  const [activeExecutionId,setActiveExecutionId]=useState<string|null>(null);
  const [cancelling,setCancelling]=useState(false);
@@ -84,6 +89,39 @@ function Studio(){
   }catch(error){notify(error instanceof Error?error.message:"Could not load run history");}
   finally{setHistoryLoading(false);}
  };
+ const loadApprovals=async(executionId:string)=>{
+  if(!apiKey.trim())return;
+  setApprovalsLoading(true);setApprovalError("");
+  try{
+   const response=await fetch(apiUrl("/workflows/runs/"+encodeURIComponent(executionId)+"/approvals"),{headers:{Authorization:"Bearer "+apiKey}});
+   const payload=await response.json().catch(()=>[]);
+   if(!response.ok){
+    if(response.status===403){setApprovalError("This API key does not have an approval role. Use a key with the required approver or admin role.");setApprovals([]);return;}
+    throw new Error(typeof payload.detail==="string"?payload.detail:`Could not load approvals (${response.status})`);
+   }
+   setApprovals(Array.isArray(payload)?payload:[]);
+  }catch(error){setApprovalError(error instanceof Error?error.message:"Could not load approvals");}
+  finally{setApprovalsLoading(false);}
+ };
+ const decideApproval=async(approvalId:string,approved:boolean)=>{
+  if(decidingApproval)return;
+  setDecidingApproval(approvalId);
+  try{
+   const response=await fetch(apiUrl("/workflows/approvals/"+encodeURIComponent(approvalId)+"/decision"),{
+    method:"POST",headers:{Authorization:"Bearer "+apiKey,"Content-Type":"application/json"},
+    body:JSON.stringify({approved})
+   });
+   const payload=await response.json().catch(()=>({}));
+   if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Approval decision failed (${response.status})`);
+   notify(approved?"Tool action approved":"Tool action rejected");
+   if(execution?.id)await loadApprovals(execution.id);
+   if(execution?.id){
+    const detailResponse=await fetch(apiUrl("/workflows/runs/"+encodeURIComponent(execution.id)),{headers:{Authorization:"Bearer "+apiKey}});
+    if(detailResponse.ok){const detail=await detailResponse.json();setExecution(current=>current?{...current,status:detail.status,error:detail.error??undefined,results:detail.results??[],task:detail.task}:current);}
+   }
+  }catch(error){notify(error instanceof Error?error.message:"Could not submit approval decision");}
+  finally{setDecidingApproval(null);}
+ };
  const viewHistoricalRun=async(run:HistoryRun)=>{
   try{
    const [detailResponse,eventsResponse]=await Promise.all([
@@ -96,6 +134,7 @@ function Studio(){
    if(!eventsResponse.ok)throw new Error("Could not load execution event history");
    setExecution({id:run.execution_id,status:detail.status,error:detail.error??undefined,results:detail.results??[],task:detail.task});
    setExecutionEvents(Array.isArray(events)?events:[]);
+   await loadApprovals(run.execution_id);
    notify("Loaded execution details");
   }catch(error){notify(error instanceof Error?error.message:"Could not load execution details");}
  };
@@ -145,6 +184,7 @@ function Studio(){
    if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Workflow request failed (${response.status})`);
    const executionId=String(payload.execution_id);
    setExecution({id:executionId,status:"queued"});setActiveExecutionId(executionId);notify("Workflow execution started");
+   setApprovals([]);setApprovalError("");void loadApprovals(executionId);
    const executionPath="/workflows/runs/"+encodeURIComponent(executionId);
    const seenEvents=new Set<string>();
    const appendEvents=(events:ExecutionEvent[])=>{
@@ -180,11 +220,12 @@ function Studio(){
     const decoder=new TextDecoder();
     let buffer="";
     const consumeBlock=(block:string)=>{
-     const data=block.split(/\\r?\\n/).filter(line=>line.startsWith("data:")).map(line=>line.slice(5).trimStart()).join("\\n");
+     const data=block.split(/\r?\n/).filter(line=>line.startsWith("data:")).map(line=>line.slice(5).trimStart()).join("\n");
      if(!data)return;
      try{
       const event=JSON.parse(data) as ExecutionEvent;
       appendEvents([event]);
+      if(event.name==="tool.approval.requested"||event.name==="tool.approval.resolved")void loadApprovals(executionId);
       if(event.name==="workflow.started")setExecution(current=>current?{...current,status:"running"}:current);
       if(event.name==="workflow.completed")setExecution(current=>current?{...current,status:"completed"}:current);
       if(event.name==="workflow.failed")setExecution(current=>current?{...current,status:"failed"}:current);
@@ -195,7 +236,7 @@ function Studio(){
       const {value,done}=await reader.read();
       if(done)break;
       buffer+=decoder.decode(value,{stream:true});
-      const blocks=buffer.split(/\\r?\\n\\r?\\n/);
+      const blocks=buffer.split(/\r?\n\r?\n/);
       buffer=blocks.pop()??"";
       for(const block of blocks)consumeBlock(block);
      }
@@ -266,6 +307,7 @@ function Studio(){
     {execution&&<div className="execution-status"><span>Latest run</span><strong>{execution.status}</strong><small>{execution.id}</small>{execution.error&&<p>{execution.error}</p>}</div>}
     {executionEvents.length>0&&<div className="event-feed"><div className="event-feed-heading"><strong>Live execution events</strong><span>{executionEvents.length} received</span></div><div className="event-feed-list">{executionEvents.slice().reverse().map((event,index)=><div className="event-row" key={event.timestamp+event.name+index}><span className="event-marker"/><div><strong>{event.name.replace(/\./g," · ")}</strong><small>{event.agent_id?("Agent: "+event.agent_id):new Date(event.timestamp).toLocaleTimeString()}</small></div></div>)}</div></div>}
     {execution?.results&&execution.results.length>0&&<div className="history-results"><strong>Agent outputs</strong>{execution.results.map(result=><div className="history-result" key={result.agent_id}><span>{result.agent_id}</span><pre>{typeof result.output==="string"?result.output:JSON.stringify(result.output,null,2)}</pre></div>)}</div>}
+    <div className="approval-section"><div className="approval-heading"><strong>Human approvals</strong><button className="secondary-action" disabled={approvalsLoading||!execution?.id} onClick={()=>execution&&loadApprovals(execution.id)}>{approvalsLoading?"Loading…":"Refresh"}</button></div>{approvalError?<p className="approval-note">{approvalError}</p>:approvals.length===0?<p className="approval-note">No approval requests for this execution.</p>:<div className="approval-list">{approvals.map(item=><div className="approval-card" key={item.approval_id}><div className="approval-card-top"><div><strong>{item.tool_name}</strong><small>Agent · {item.agent_id}</small></div><span className={"approval-status "+item.status}>{item.status.replace(/_/g," ")}</span></div><pre>{JSON.stringify(item.arguments,null,2)}</pre>{item.status==="pending"&&<div className="approval-actions"><button disabled={decidingApproval!==null} onClick={()=>decideApproval(item.approval_id,false)}>Reject</button><button disabled={decidingApproval!==null} onClick={()=>decideApproval(item.approval_id,true)}>{decidingApproval===item.approval_id?"Submitting…":"Approve"}</button></div>}{item.decided_by&&<small className="approval-decider">Decided by {item.decided_by}</small>}</div>)}</div>}</div>
     <div className="history-section"><div className="history-heading"><strong>Recent executions</strong><button className="secondary-action" disabled={historyLoading||!apiKey.trim()} onClick={loadRecentRuns}>{historyLoading?"Loading…":"Refresh"}</button></div>{recentRuns.length===0?<p className="history-empty">No recent runs loaded. Refresh to view execution history.</p>:<div className="history-list">{recentRuns.map(run=><button className={"history-item"+(execution?.id===run.execution_id?" selected":"")} key={run.execution_id} disabled={running} onClick={()=>viewHistoricalRun(run)}><span className="history-item-main"><strong>{run.workflow_name}</strong><small>{run.task}</small></span><span className={"history-status "+run.status}>{run.status}</span></button>)}</div>}</div>
     <div className="modal-actions">{running&&<button className="cancel-action" disabled={cancelling||!activeExecutionId} onClick={cancelWorkflow}>{cancelling?"Cancelling…":"Cancel run"}</button>}<button className="secondary-action" onClick={()=>setConnectionOpen(false)} disabled={running}>Close</button><button className="run-button" disabled={running||!apiKey.trim()||!task.trim()} onClick={runWorkflow}>{running?"Executing…":"Start execution"} <Play size={13} fill="currentColor"/></button></div>
    </section>
