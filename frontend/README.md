@@ -23,6 +23,7 @@ Open http://localhost:5173.
 - Drag components from the library onto the canvas, or click to add them
 - Connect nodes with workflow edges
 - Configure node names, descriptions, agent model and system instructions
+- Select registered, globally permitted tools for each agent from the authenticated runtime catalog
 - Duplicate and delete nodes
 - Save a browser-local draft and export the graph as JSON
 - Save reusable workflow definitions to the API, including all canvas nodes, positions, node data and edges
@@ -56,7 +57,7 @@ Set `AGENT_PLATFORM_CORS_ORIGINS` to a comma-separated list of exact frontend or
 - If the event stream cannot be opened or disconnects, the UI falls back to polling the durable execution snapshot until a terminal state is reached (up to three minutes).
 - Direct connections between AI agent nodes become graph dependencies.
 - Condition nodes can gate a downstream agent by comparing a field in the connected source agent's JSON output with a JSON or text expected value. Connect one source agent to the condition node, then connect the condition node to the downstream agent.
-- Trigger, tool, and output nodes remain visual-only; they are not submitted as executable engine steps.
+- Trigger, tool, and output nodes remain visual-only; agents can call registered tools through their tool allowlists. The API's `GET /tools` catalog only exposes tools allowed by the runtime's global `ToolPermissions`.
 - The UI displays the latest 100 runtime events, can request cancellation, and falls back to status polling if the SSE stream is interrupted.
 - Recent executions can be refreshed and inspected, including saved event history and agent outputs.
 - Pending tool approvals can be reviewed and approved or rejected by API keys with the required approval role. Approval arguments are displayed as returned by the API, including server-side redactions.
