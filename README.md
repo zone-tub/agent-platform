@@ -15,7 +15,7 @@ The project provides a Python workflow engine, a FastAPI interface, and an exten
 
 ## Visual workflow studio
 
-A React + TypeScript frontend is available in [frontend/](frontend/). It includes a drag-and-drop workflow canvas, node inspector, local draft saving, owner-scoped server-side definition saving/loading with immutable versions, and JSON export.
+A React + TypeScript frontend is available in [frontend/](frontend/). It includes a drag-and-drop workflow canvas, node inspector, local draft saving, owner-scoped server-side definition saving/loading with immutable version history, and JSON export.
 
 Run the frontend locally:
 
