@@ -1,6 +1,6 @@
 # Agent Platform — Frontend
 
-The visual workflow studio for Agent Platform. This milestone provides the interactive editor foundation.
+The visual workflow studio for Agent Platform.
 
 ## Stack
 - React + TypeScript
@@ -10,21 +10,23 @@ The visual workflow studio for Agent Platform. This milestone provides the inter
 
 ## Run locally
 From the repository root:
+
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
+
 Open http://localhost:5173.
 
 ## Current capabilities
-- Dark workflow studio shell with component library and inspector
 - Drag components from the library onto the canvas, or click to add them
 - Connect nodes with workflow edges
 - Configure node names, descriptions, agent model and system instructions
 - Duplicate and delete nodes
-- Save a local draft in browser storage
-- Export the current workflow graph as JSON
+- Save a browser-local draft and export the graph as JSON
+- Save reusable workflow definitions to the API, including all canvas nodes, positions, node data and edges
+- Load the latest owner-scoped saved definition from the API; each server save creates an immutable version
 - Canvas zoom, pan, fit-to-view and minimap
 
 ## Connect to the API
@@ -43,6 +45,8 @@ $env:AGENT_PLATFORM_API_KEYS = '{"replace-with-a-long-random-key":{"subject":"lo
 
 Open the studio, select the settings icon, enter the API base URL (normally `http://127.0.0.1:8000`), paste the bearer key, and test the connection. The key is kept in page memory and is not written to browser storage. Only the API base URL is remembered locally.
 
+Use **Save to API** to create a new reusable definition or add a new immutable version to an existing definition with the same name. Use the saved-definition list in the connection dialog to load the latest version. Local Save continues to work without an API connection.
+
 Set `AGENT_PLATFORM_CORS_ORIGINS` to a comma-separated list of exact frontend origins when hosting the UI separately. The development defaults allow `http://localhost:5173` and `http://127.0.0.1:5173`. Do not use wildcard origins.
 
 ## Execution integration boundary
@@ -54,4 +58,5 @@ Set `AGENT_PLATFORM_CORS_ORIGINS` to a comma-separated list of exact frontend or
 - Trigger, tool, condition, and output nodes are currently visual-only; they are not submitted as executable engine steps.
 - The UI displays the latest 100 runtime events, can request cancellation, and falls back to status polling if the SSE stream is interrupted.
 - Recent executions can be refreshed and inspected, including saved event history and agent outputs.
-- Pending tool approvals can be reviewed and approved or rejected by API keys with the required approval role. Approval arguments are displayed as returned by the API, including server-side redactions.\n- The backend now exposes owner-scoped reusable definition endpoints: `GET /workflows/definitions`, `POST /workflows/definitions`, `GET /workflows/definitions/{name}`, and `PUT /workflows/definitions/{name}`. Each save creates an immutable version, and users cannot load another owner's definition.\n- The current canvas still saves drafts in browser storage; connecting the editor's Save/Load controls to these definition endpoints is the next frontend integration step.
+- Pending tool approvals can be reviewed and approved or rejected by API keys with the required approval role. Approval arguments are displayed as returned by the API, including server-side redactions.
+- Workflow definition endpoints are owner-scoped. The editor sends canvas metadata alongside the engine definition so loading a saved definition restores the visual graph, not just its executable agent subset.
