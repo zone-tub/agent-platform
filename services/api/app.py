@@ -104,6 +104,7 @@ class WorkflowDefinitionRequest(BaseModel):
     agents: list[AgentRequest] = Field(min_length=1)
     max_concurrency: int = Field(default=10, ge=1)
     timeout_seconds: float | None = Field(default=None, gt=0)
+    canvas: dict[str, Any] | None = None
 
 
 class WorkflowRunRequest(BaseModel):
@@ -594,7 +595,9 @@ def create_app(
             raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
         try:
             definition = build_workflow_definition(request)
-            version = service.save_definition(definition, owner_id=principal["subject"])
+            version = service.save_definition(
+                definition, owner_id=principal["subject"], canvas=request.canvas
+            )
         except (ValueError, WorkflowValidationError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"name": definition.name, "version": version, "definition": service._definition_data(definition)}
@@ -632,7 +635,9 @@ def create_app(
             raise HTTPException(status_code=422, detail="Definition name must match the URL name.")
         try:
             definition = build_workflow_definition(request)
-            version = service.save_definition(definition, owner_id=principal["subject"])
+            version = service.save_definition(
+                definition, owner_id=principal["subject"], canvas=request.canvas
+            )
         except (ValueError, WorkflowValidationError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"name": definition.name, "version": version, "definition": service._definition_data(definition)}
