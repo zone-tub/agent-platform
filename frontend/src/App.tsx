@@ -51,6 +51,8 @@ function Studio(){
  const [execution,setExecution]=useState<{id:string;status:string;error?:string}|null>(null);
  const [executionEvents,setExecutionEvents]=useState<ExecutionEvent[]>([]);
  const [running,setRunning]=useState(false);
+ const [activeExecutionId,setActiveExecutionId]=useState<string|null>(null);
+ const [cancelling,setCancelling]=useState(false);
  const {screenToFlowPosition,fitView}=useReactFlow<WorkflowNode>();
  const selected=nodes.find(n=>n.id===selectedId)??null;
  const filtered=useMemo(()=>palette.filter(p=>(p.title+" "+p.description).toLowerCase().includes(query.toLowerCase())),[query]);
@@ -77,6 +79,20 @@ function Studio(){
    setConnectionStatus("connected");notify("Connected to Agent Platform API");
   }catch(error){setConnectionStatus("error");notify(error instanceof Error?error.message:"Could not connect to API");}
  };
+ const cancelWorkflow=async()=>{
+  if(!activeExecutionId||cancelling)return;
+  setCancelling(true);
+  try{
+   const response=await fetch(apiUrl("/workflows/runs/"+encodeURIComponent(activeExecutionId)),{
+    method:"DELETE",headers:{Authorization:"Bearer "+apiKey}
+   });
+   const payload=await response.json().catch(()=>({}));
+   if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Cancellation failed (${response.status})`);
+   if(!payload.cancelled){notify("The workflow is no longer active");return;}
+   notify("Cancellation requested");
+  }catch(error){notify(error instanceof Error?error.message:"Could not cancel workflow");}
+  finally{setCancelling(false);}
+ };
  const runWorkflow=async()=>{
   if(!apiKey.trim()){notify("Add your bearer API key in connection settings");return;}
   if(!task.trim()){notify("Enter a task for this workflow");return;}
@@ -89,7 +105,7 @@ function Studio(){
    model:node.data.model&&node.data.model!=="custom"?node.data.model:undefined,
    depends_on:edges.filter(edge=>agentIds.has(edge.source)&&agentIds.has(edge.target)&&edge.target===node.id).map(edge=>edge.source)
   }));
-  setRunning(true);setExecution(null);setExecutionEvents([]);
+  setRunning(true);setExecution(null);setExecutionEvents([]);setActiveExecutionId(null);
   try{
    const response=await fetch(apiUrl("/workflows/runs"),{
     method:"POST",headers:{Authorization:"Bearer "+apiKey,"Content-Type":"application/json"},
@@ -98,7 +114,7 @@ function Studio(){
    const payload=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Workflow request failed (${response.status})`);
    const executionId=String(payload.execution_id);
-   setExecution({id:executionId,status:"queued"});notify("Workflow execution started");
+   setExecution({id:executionId,status:"queued"});setActiveExecutionId(executionId);notify("Workflow execution started");
    const streamResponse=await fetch(apiUrl("/workflows/runs/"+encodeURIComponent(executionId)+"/events"),{
     headers:{Authorization:"Bearer "+apiKey,Accept:"text/event-stream"}
    });
@@ -134,7 +150,7 @@ function Studio(){
    setExecution({id:executionId,status:statusPayload.status,error:statusPayload.error??undefined});
    notify(statusPayload.status==="completed"?"Workflow completed":`Workflow ${statusPayload.status}`);
   }catch(error){notify(error instanceof Error?error.message:"Workflow execution failed");}
-  finally{setRunning(false);}
+  finally{setRunning(false);setActiveExecutionId(null);setCancelling(false);}
  };
 
  return <div className="app-shell">
@@ -174,7 +190,7 @@ function Studio(){
     <div className="integration-note">Only AI agent nodes are submitted. Trigger, tool, condition and output blocks remain visual-only in this integration milestone. Agent-to-agent connections become execution dependencies.</div>
     {execution&&<div className="execution-status"><span>Latest run</span><strong>{execution.status}</strong><small>{execution.id}</small>{execution.error&&<p>{execution.error}</p>}</div>}
     {executionEvents.length>0&&<div className="event-feed"><div className="event-feed-heading"><strong>Live execution events</strong><span>{executionEvents.length} received</span></div><div className="event-feed-list">{executionEvents.slice().reverse().map((event,index)=><div className="event-row" key={event.timestamp+event.name+index}><span className="event-marker"/><div><strong>{event.name.replace(/\./g," · ")}</strong><small>{event.agent_id?("Agent: "+event.agent_id):new Date(event.timestamp).toLocaleTimeString()}</small></div></div>)}</div></div>}
-    <div className="modal-actions"><button className="secondary-action" onClick={()=>setConnectionOpen(false)} disabled={running}>Close</button><button className="run-button" disabled={running||!apiKey.trim()||!task.trim()} onClick={runWorkflow}>{running?"Executing…":"Start execution"} <Play size={13} fill="currentColor"/></button></div>
+    <div className="modal-actions">{running&&<button className="cancel-action" disabled={cancelling||!activeExecutionId} onClick={cancelWorkflow}>{cancelling?"Cancelling…":"Cancel run"}</button>}<button className="secondary-action" onClick={()=>setConnectionOpen(false)} disabled={running}>Close</button><button className="run-button" disabled={running||!apiKey.trim()||!task.trim()} onClick={runWorkflow}>{running?"Executing…":"Start execution"} <Play size={13} fill="currentColor"/></button></div>
    </section>
   </div>}
   {toast&&<div className="toast"><Check size={15}/>{toast}</div>}
