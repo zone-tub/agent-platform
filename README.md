@@ -25,7 +25,7 @@ npm install
 npm run dev
 ```
 
-The visual editor can connect to the FastAPI runtime using a bearer API key, submit AI-agent graph workflows, stream live execution events, and cancel active runs. Trigger, tool, condition, and output blocks are still visual-only; approval decisions and API-backed draft persistence remain future milestones. See [frontend/README.md](frontend/README.md) for setup and security notes.
+The visual editor can connect to the FastAPI runtime using a bearer API key, submit AI-agent graph workflows, monitor durable event history and live execution events, fall back to status polling if streaming is interrupted, and cancel active runs. Trigger, tool, condition, and output blocks are still visual-only; approval decisions and API-backed draft persistence remain future milestones. See [frontend/README.md](frontend/README.md) for setup and security notes.
 
 ## Repository layout
 
