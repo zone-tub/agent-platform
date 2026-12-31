@@ -359,6 +359,66 @@ class WorkflowRepository:
                 record.updated_at = updated_at
             return version
 
+    def list_definitions(self, owner_id: str | None = None) -> list[dict[str, Any]]:
+        """Return each owner's latest immutable workflow definition."""
+        with self.sessions() as session:
+            latest_versions = (
+                select(
+                    WorkflowDefinitionVersionRecord.name,
+                    WorkflowDefinitionVersionRecord.owner_id,
+                    # The maximum version is global per name; filtering by owner
+                    # after selecting it would hide an owner's earlier versions.
+                    WorkflowDefinitionVersionRecord.version,
+                )
+                .where(WorkflowDefinitionVersionRecord.owner_id == owner_id)
+                .order_by(
+                    WorkflowDefinitionVersionRecord.name,
+                    WorkflowDefinitionVersionRecord.version.desc(),
+                )
+            )
+            records = session.scalars(
+                select(WorkflowDefinitionVersionRecord)
+                .where(WorkflowDefinitionVersionRecord.owner_id == owner_id)
+                .order_by(
+                    WorkflowDefinitionVersionRecord.name,
+                    WorkflowDefinitionVersionRecord.version.desc(),
+                )
+            ).all()
+            latest_by_name: dict[str, WorkflowDefinitionVersionRecord] = {}
+            for record in records:
+                latest_by_name.setdefault(record.name, record)
+            return [
+                {
+                    "name": item.name,
+                    "version": item.version,
+                    "definition": json.loads(item.definition_json),
+                    "created_at": item.created_at,
+                }
+                for item in latest_by_name.values()
+            ]
+
+    def get_latest_definition(
+        self, name: str, owner_id: str | None = None
+    ) -> dict[str, Any] | None:
+        with self.sessions() as session:
+            record = session.scalar(
+                select(WorkflowDefinitionVersionRecord)
+                .where(
+                    WorkflowDefinitionVersionRecord.name == name,
+                    WorkflowDefinitionVersionRecord.owner_id == owner_id,
+                )
+                .order_by(WorkflowDefinitionVersionRecord.version.desc())
+                .limit(1)
+            )
+            if record is None:
+                return None
+            return {
+                "name": record.name,
+                "version": record.version,
+                "definition": json.loads(record.definition_json),
+                "created_at": record.created_at,
+            }
+
     def get_definition_version(self, name: str, version: int, owner_id: str | None = None) -> dict[str, Any] | None:
         with self.sessions() as session:
             record = session.get(WorkflowDefinitionVersionRecord, (name, version))
