@@ -600,7 +600,10 @@ def create_app(
             )
         except (ValueError, WorkflowValidationError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"name": definition.name, "version": version, "definition": service._definition_data(definition)}
+        definition_data = service._definition_data(definition)
+        if request.canvas is not None:
+            definition_data["canvas"] = request.canvas
+        return {"name": definition.name, "version": version, "definition": definition_data}
 
     @application.get("/workflows/definitions/{name}", tags=["workflows"])
     async def get_workflow_definition(
@@ -640,7 +643,10 @@ def create_app(
             )
         except (ValueError, WorkflowValidationError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        return {"name": definition.name, "version": version, "definition": service._definition_data(definition)}
+        definition_data = service._definition_data(definition)
+        if request.canvas is not None:
+            definition_data["canvas"] = request.canvas
+        return {"name": definition.name, "version": version, "definition": definition_data}
 
     @application.get("/workflows/definitions/{name}/versions", tags=["workflows"])
     async def list_workflow_versions(
