@@ -140,7 +140,6 @@ function Studio(){
      appendEvents(history);
     }
    }catch{/* The stream and status polling remain available if history is unreachable. */}
-   let streamEnded=false;
    try{
     const streamResponse=await fetch(apiUrl(executionPath+"/events"),{
      headers:{Authorization:"Bearer "+apiKey,Accept:"text/event-stream"}
@@ -164,7 +163,7 @@ function Studio(){
     try{
      while(true){
       const {value,done}=await reader.read();
-      if(done){streamEnded=true;break;}
+      if(done)break;
       buffer+=decoder.decode(value,{stream:true});
       const blocks=buffer.split(/\\r?\\n\\r?\\n/);
       buffer=blocks.pop()??"";
