@@ -98,6 +98,14 @@ class ApiKeyUpdateRequest(BaseModel):
     expires_at: str | None = None
 
 
+class WorkflowDefinitionRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    mode: WorkflowMode = WorkflowMode.SEQUENTIAL
+    agents: list[AgentRequest] = Field(min_length=1)
+    max_concurrency: int = Field(default=10, ge=1)
+    timeout_seconds: float | None = Field(default=None, gt=0)
+
+
 class WorkflowRunRequest(BaseModel):
     name: str
     task: str
@@ -527,6 +535,107 @@ def create_app(
         except (ValueError, WorkflowValidationError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"execution_id": execution_id, "status": "queued", "workflow_version": service.get(execution_id).workflow_version}
+
+    def build_workflow_definition(request: WorkflowDefinitionRequest) -> WorkflowDefinition:
+        return WorkflowDefinition(
+            name=request.name,
+            agents=tuple(
+                Agent(
+                    id=item.id,
+                    name=item.name,
+                    instructions=item.instructions,
+                    model=item.model,
+                    tools=tuple(item.tools),
+                    depends_on=tuple(item.depends_on),
+                    max_retries=item.max_retries,
+                    timeout_seconds=item.timeout_seconds,
+                    condition=(
+                        AgentCondition(
+                            source_agent_id=item.condition.source_agent_id,
+                            field_path=item.condition.field_path,
+                            equals=item.condition.equals,
+                        )
+                        if item.condition is not None else None
+                    ),
+                )
+                for item in request.agents
+            ),
+            mode=request.mode,
+            max_concurrency=request.max_concurrency,
+            timeout_seconds=request.timeout_seconds,
+        )
+
+    @application.get("/workflows/definitions", tags=["workflows"])
+    async def list_workflow_definitions(
+        authorization: str | None = Header(default=None),
+    ) -> list[dict[str, Any]]:
+        principal = authenticate_api_key(authorization)
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        return [
+            {
+                "name": item["name"],
+                "version": item["version"],
+                "created_at": item["created_at"].isoformat(),
+                "definition": item["definition"],
+            }
+            for item in service.list_definitions(owner_id=principal["subject"])
+        ]
+
+    @application.post("/workflows/definitions", tags=["workflows"], status_code=201)
+    async def create_workflow_definition(
+        request: WorkflowDefinitionRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate_api_key(authorization)
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        try:
+            definition = build_workflow_definition(request)
+            version = service.save_definition(definition, owner_id=principal["subject"])
+        except (ValueError, WorkflowValidationError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"name": definition.name, "version": version, "definition": service._definition_data(definition)}
+
+    @application.get("/workflows/definitions/{name}", tags=["workflows"])
+    async def get_workflow_definition(
+        name: str,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate_api_key(authorization)
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        item = service.get_latest_definition(name, owner_id=principal["subject"])
+        if item is None:
+            raise HTTPException(status_code=404, detail="Workflow definition not found.")
+        return {
+            "name": item["name"],
+            "version": item["version"],
+            "created_at": item["created_at"].isoformat(),
+            "definition": item["definition"],
+        }
+
+    @application.put("/workflows/definitions/{name}", tags=["workflows"])
+    async def update_workflow_definition(
+        name: str,
+        request: WorkflowDefinitionRequest,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        principal = authenticate_api_key(authorization)
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        if request.name != name:
+            raise HTTPException(status_code=422, detail="Definition name must match the URL name.")
+        try:
+            definition = build_workflow_definition(request)
+            version = service.save_definition(definition, owner_id=principal["subject"])
+        except (ValueError, WorkflowValidationError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"name": definition.name, "version": version, "definition": service._definition_data(definition)}
 
     @application.get("/workflows/definitions/{name}/versions", tags=["workflows"])
     async def list_workflow_versions(
