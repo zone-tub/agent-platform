@@ -76,7 +76,7 @@ function Studio(){
  useEffect(()=>{if(loadingSavedDefinition.current){loadingSavedDefinition.current=false;return;}setSaved(false);},[nodes,edges,name]);
  const notify=(message:string)=>{setToast(message);window.setTimeout(()=>setToast(""),2500);};
  const connect=useCallback((connection:Connection)=>setEdges(current=>addEdge({...connection,animated:true,style:{stroke:"#8277ef",strokeWidth:1.8}},current)),[setEdges]);
- const addNode=(kind:NodeKind,position?:{x:number;y:number})=>{const item=palette.find(p=>p.kind===kind)!;const id=kind+"-"+Date.now();const node:WorkflowNode={id,type:"workflow",position:position??{x:320+Math.random()*120,y:220+Math.random()*100},data:{kind,title:kind==="agent"?"New agent":item.title,description:item.description,model:"gpt-4o",prompt:""}};setNodes(current=>[...current,node]);setSelectedId(id);};
+ const addNode=(kind:NodeKind,position?:{x:number;y:number})=>{const item=palette.find(p=>p.kind===kind)!;const id=kind+"-"+Date.now();const node:WorkflowNode={id,type:"workflow",position:position??{x:320+Math.random()*120,y:220+Math.random()*100},data:{kind,title:kind==="agent"?"New agent":item.title,description:item.description,model:"gpt-4o",prompt:"",conditionFieldPath:"approved",conditionEquals:"true"}};setNodes(current=>[...current,node]);setSelectedId(id);};
  const dragStart=(event:DragEvent,kind:NodeKind)=>{event.dataTransfer.setData("application/agent-node",kind);event.dataTransfer.effectAllowed="move";};
  const drop=(event:React.DragEvent)=>{event.preventDefault();const kind=event.dataTransfer.getData("application/agent-node") as NodeKind;if(palette.some(p=>p.kind===kind))addNode(kind,screenToFlowPosition({x:event.clientX,y:event.clientY}));};
  const update=(patch:Partial<WorkflowNodeData>)=>{if(selectedId)setNodes(current=>current.map(n=>n.id===selectedId?{...n,data:{...n.data,...patch}}:n));};
@@ -109,17 +109,40 @@ function Studio(){
   }catch(error){notify(error instanceof Error?error.message:"Could not load definition versions");}
   finally{setVersionsLoadingFor(null);}
  };
+ const buildAgentPayload=()=>{
+  const agentNodes=nodes.filter(node=>node.data.kind==="agent");
+  if(!agentNodes.length)throw new Error("Add at least one AI agent before saving or running");
+  const agentIds=new Set(agentNodes.map(node=>node.id));
+  return agentNodes.map(node=>{
+   const linkedConditions=nodes.filter(candidate=>candidate.data.kind==="condition"&&edges.some(edge=>edge.source===candidate.id&&edge.target===node.id));
+   if(linkedConditions.length>1)throw new Error(`Agent "${node.data.title}" has more than one condition node. Use one condition per agent for now.`);
+   const dependencies=edges.filter(edge=>agentIds.has(edge.source)&&edge.target===node.id).map(edge=>edge.source);
+   let condition:undefined|{source_agent_id:string;field_path:string;equals:unknown};
+   if(linkedConditions.length===1){
+    const conditionNode=linkedConditions[0];
+    const sources=edges.filter(edge=>edge.target===conditionNode.id&&agentIds.has(edge.source));
+    if(sources.length!==1)throw new Error(`Condition "${conditionNode.data.title}" must have exactly one incoming AI agent connection.`);
+    const fieldPath=conditionNode.data.conditionFieldPath?.trim();
+    if(!fieldPath)throw new Error(`Condition "${conditionNode.data.title}" needs an output field path.`);
+    const rawExpected=conditionNode.data.conditionEquals??"true";
+    let expected:unknown=rawExpected;
+    try{expected=JSON.parse(rawExpected);}catch{/* Treat non-JSON text as a literal string. */}
+    condition={source_agent_id:sources[0].source,field_path:fieldPath,equals:expected};
+    dependencies.push(sources[0].source);
+   }
+   return {
+    id:node.id,name:node.data.title.trim()||node.id,
+    instructions:node.data.prompt?.trim()||node.data.description||"Complete the workflow task.",
+    model:node.data.model&&node.data.model!=="custom"?node.data.model:undefined,
+    depends_on:[...new Set(dependencies)],
+    ...(condition?{condition}:{})
+   };
+  });
+ };
  const saveDefinitionToApi=async()=>{
   if(!apiKey.trim()){setConnectionOpen(true);notify("Connect to the API to save a reusable definition");return;}
-  const agentNodes=nodes.filter(node=>node.data.kind==="agent");
-  if(!agentNodes.length){notify("Add at least one AI agent before saving to the API");return;}
-  const agentIds=new Set(agentNodes.map(node=>node.id));
-  const agents=agentNodes.map(node=>({
-   id:node.id,name:node.data.title.trim()||node.id,
-   instructions:node.data.prompt?.trim()||node.data.description||"Complete the workflow task.",
-   model:node.data.model&&node.data.model!=="custom"?node.data.model:undefined,
-   depends_on:edges.filter(edge=>agentIds.has(edge.source)&&edge.target===node.id).map(edge=>edge.source)
-  }));
+  let agents;
+  try{agents=buildAgentPayload();}catch(error){notify(error instanceof Error?error.message:"Invalid workflow graph");return;}
   const workflowName=name.trim()||"Untitled workflow";
   const existing=savedDefinitions.some(item=>item.name===workflowName);
   const path=existing?"/workflows/definitions/"+encodeURIComponent(workflowName):"/workflows/definitions";
@@ -250,15 +273,8 @@ function Studio(){
  const runWorkflow=async()=>{
   if(!apiKey.trim()){notify("Add your bearer API key in connection settings");return;}
   if(!task.trim()){notify("Enter a task for this workflow");return;}
-  const agentNodes=nodes.filter(node=>node.data.kind==="agent");
-  if(!agentNodes.length){notify("Add at least one AI agent before running");return;}
-  const agentIds=new Set(agentNodes.map(node=>node.id));
-  const agents=agentNodes.map(node=>({
-   id:node.id,name:node.data.title.trim()||node.id,
-   instructions:node.data.prompt?.trim()||node.data.description||"Complete the workflow task.",
-   model:node.data.model&&node.data.model!=="custom"?node.data.model:undefined,
-   depends_on:edges.filter(edge=>agentIds.has(edge.source)&&agentIds.has(edge.target)&&edge.target===node.id).map(edge=>edge.source)
-  }));
+  let agents;
+  try{agents=buildAgentPayload();}catch(error){notify(error instanceof Error?error.message:"Invalid workflow graph");return;}
   setRunning(true);setExecution(null);setExecutionEvents([]);setActiveExecutionId(null);
   try{
    const response=await fetch(apiUrl("/workflows/runs"),{
@@ -374,7 +390,7 @@ function Studio(){
    {rightOpen&&<aside className="right-panel"><div className="inspector-heading"><div><span className="eyebrow">CONFIGURATION</span><h2>Inspector</h2></div><button className="icon-button" onClick={()=>setRightOpen(false)} title="Collapse panel"><PanelRightClose size={16}/></button></div>
     {selected?<div className="inspector-content"><div className="selected-type"><span className={"component-icon "+(palette.find(p=>p.kind===selected.data.kind)?.tone??"violet")}>{(()=>{const Icon=palette.find(p=>p.kind===selected.data.kind)?.icon??Bot;return <Icon size={16}/>;})()}</span><div><strong>{palette.find(p=>p.kind===selected.data.kind)?.title}</strong><small>Node ID · {selected.id}</small></div><span className="ready-badge"><Check size={11}/> Ready</span></div>
      <div className="field-group"><label htmlFor="node-title">DISPLAY NAME</label><input id="node-title" value={selected.data.title} onChange={e=>update({title:e.target.value})}/></div><div className="field-group"><label htmlFor="node-description">DESCRIPTION</label><input id="node-description" value={selected.data.description} onChange={e=>update({description:e.target.value})}/></div>
-     {selected.data.kind==="agent"?<><div className="inspector-divider"/><div className="subsection-title"><div><Cpu size={14}/><strong>Model settings</strong></div><span>AI CONFIG</span></div><div className="field-group"><label htmlFor="model-select">MODEL</label><div className="select-wrap"><select id="model-select" value={selected.data.model??"gpt-4o"} onChange={e=>update({model:e.target.value})}><option value="gpt-4o">GPT-4o</option><option value="gpt-4o-mini">GPT-4o mini</option><option value="gpt-4.1">GPT-4.1</option><option value="custom">Custom provider</option></select><ChevronDown size={14}/></div></div><div className="field-group"><label htmlFor="agent-prompt">SYSTEM INSTRUCTIONS</label><textarea id="agent-prompt" rows={7} value={selected.data.prompt??""} onChange={e=>update({prompt:e.target.value})} placeholder="Describe what this agent should do..."/><span className="field-hint">Give your agent a clear role, objective and output format.</span></div><div className="permission-row"><div><ShieldCheck size={15}/> Tool permissions</div><span className="permission-value">Configure <ChevronDown size={12}/></span></div><div className="permission-row"><div><LockKeyhole size={15}/> Human approval</div><span className="toggle-off">Off</span></div></>:<div className="node-help"><Sparkles size={15}/><p>Connect this block to other nodes to define how data moves through your workflow.</p></div>}
+     {selected.data.kind==="agent"?<><div className="inspector-divider"/><div className="subsection-title"><div><Cpu size={14}/><strong>Model settings</strong></div><span>AI CONFIG</span></div><div className="field-group"><label htmlFor="model-select">MODEL</label><div className="select-wrap"><select id="model-select" value={selected.data.model??"gpt-4o"} onChange={e=>update({model:e.target.value})}><option value="gpt-4o">GPT-4o</option><option value="gpt-4o-mini">GPT-4o mini</option><option value="gpt-4.1">GPT-4.1</option><option value="custom">Custom provider</option></select><ChevronDown size={14}/></div></div><div className="field-group"><label htmlFor="agent-prompt">SYSTEM INSTRUCTIONS</label><textarea id="agent-prompt" rows={7} value={selected.data.prompt??""} onChange={e=>update({prompt:e.target.value})} placeholder="Describe what this agent should do..."/><span className="field-hint">Give your agent a clear role, objective and output format.</span></div><div className="permission-row"><div><ShieldCheck size={15}/> Tool permissions</div><span className="permission-value">Configure <ChevronDown size={12}/></span></div><div className="permission-row"><div><LockKeyhole size={15}/> Human approval</div><span className="toggle-off">Off</span></div></>:selected.data.kind==="condition"?<><div className="inspector-divider"/><div className="subsection-title"><div><GitBranch size={14}/><strong>Condition rule</strong></div><span>BRANCH</span></div><div className="field-group"><label htmlFor="condition-field-path">SOURCE OUTPUT FIELD</label><input id="condition-field-path" value={selected.data.conditionFieldPath??"approved"} onChange={e=>update({conditionFieldPath:e.target.value})} placeholder="e.g. approved or review.status"/></div><div className="field-group"><label htmlFor="condition-equals">EXPECTED VALUE (JSON OR TEXT)</label><input id="condition-equals" value={selected.data.conditionEquals??"true"} onChange={e=>update({conditionEquals:e.target.value})} placeholder="true, 5, or approved"/></div><div className="node-help"><Sparkles size={15}/><p>Connect one AI agent into this condition, then connect the condition to the agent that should run only when the rule matches.</p></div></>:<div className="node-help"><Sparkles size={15}/><p>Connect this block to other nodes to define how data moves through your workflow.</p></div>}
      <div className="inspector-bottom"><button className="delete-node" onClick={remove}>Delete node</button><span>Changes update the draft</span></div>
     </div>:<div className="inspector-empty"><div className="empty-icon"><Command size={20}/></div><strong>Select a node</strong><p>Choose a block on the canvas to inspect and configure its settings.</p></div>}
    </aside>}

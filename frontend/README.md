@@ -55,7 +55,8 @@ Set `AGENT_PLATFORM_CORS_ORIGINS` to a comma-separated list of exact frontend or
 - History and stream events are deduplicated in the UI, so events emitted immediately after submission are retained without appearing twice.
 - If the event stream cannot be opened or disconnects, the UI falls back to polling the durable execution snapshot until a terminal state is reached (up to three minutes).
 - Direct connections between AI agent nodes become graph dependencies.
-- Trigger, tool, condition, and output nodes are currently visual-only; they are not submitted as executable engine steps.
+- Condition nodes can gate a downstream agent by comparing a field in the connected source agent's JSON output with a JSON or text expected value. Connect one source agent to the condition node, then connect the condition node to the downstream agent.
+- Trigger, tool, and output nodes remain visual-only; they are not submitted as executable engine steps.
 - The UI displays the latest 100 runtime events, can request cancellation, and falls back to status polling if the SSE stream is interrupted.
 - Recent executions can be refreshed and inspected, including saved event history and agent outputs.
 - Pending tool approvals can be reviewed and approved or rejected by API keys with the required approval role. Approval arguments are displayed as returned by the API, including server-side redactions.
