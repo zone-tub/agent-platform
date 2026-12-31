@@ -23,6 +23,7 @@ Open http://localhost:5173.
 - Drag components from the library onto the canvas, or click to add them
 - Connect nodes with workflow edges
 - Configure node names, descriptions, agent model and system instructions
+- Set per-agent retry counts and execution timeouts
 - Select registered, globally permitted tools for each agent from the authenticated runtime catalog
 - Duplicate and delete nodes
 - Save a browser-local draft and export the graph as JSON
