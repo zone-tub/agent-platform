@@ -816,6 +816,25 @@ class WorkflowExecutionService:
         persisted = self.repository.get_execution(execution_id)
         return persisted.get("definition") if persisted is not None else None
 
+    def save_definition(
+        self, definition: WorkflowDefinition, *, owner_id: str | None = None
+    ) -> int:
+        """Validate and persist a reusable workflow definition as a new version."""
+        return self.repository.save_definition(
+            definition.name,
+            self._definition_data(definition),
+            datetime.now(timezone.utc),
+            owner_id,
+        )
+
+    def list_definitions(self, *, owner_id: str | None = None) -> list[dict[str, Any]]:
+        return self.repository.list_definitions(owner_id=owner_id)
+
+    def get_latest_definition(
+        self, name: str, *, owner_id: str | None = None
+    ) -> dict[str, Any] | None:
+        return self.repository.get_latest_definition(name, owner_id=owner_id)
+
     def list_definition_versions(self, name: str, *, owner_id: str | None = None) -> list[dict[str, Any]]:
         return self.repository.list_definition_versions(name, owner_id=owner_id)
 
