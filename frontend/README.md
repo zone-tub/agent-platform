@@ -47,7 +47,7 @@ Set `AGENT_PLATFORM_CORS_ORIGINS` to a comma-separated list of exact frontend or
 
 ## Execution integration boundary
 
-- The Run workflow action submits AI agent nodes to `POST /workflows/runs` and polls `GET /workflows/runs/{execution_id}` for status.
+- The Run workflow action submits AI agent nodes to `POST /workflows/runs`, then consumes the authenticated Server-Sent Events stream at `GET /workflows/runs/{execution_id}/events` and fetches the final execution snapshot.
 - Direct connections between AI agent nodes become graph dependencies.
 - Trigger, tool, condition, and output nodes are currently visual-only; they are not submitted as executable engine steps.
-- Live event streaming, approvals, and API-backed draft persistence are not part of this milestone.
+- The UI displays the latest 100 streamed runtime events. Approval decisions and API-backed draft persistence are not part of this milestone.
