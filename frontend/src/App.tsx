@@ -130,6 +130,7 @@ function Studio(){
   if(!agentNodes.length)throw new Error("Add at least one AI agent before saving or running");
   const agentIds=new Set(agentNodes.map(node=>node.id));
   return agentNodes.map(node=>{
+   if(node.data.timeoutSeconds!==undefined&&(!Number.isFinite(node.data.timeoutSeconds)||node.data.timeoutSeconds<=0))throw new Error(`Agent "${node.data.title}" timeout must be greater than zero.`);
    const linkedConditions=nodes.filter(candidate=>candidate.data.kind==="condition"&&edges.some(edge=>edge.source===candidate.id&&edge.target===node.id));
    if(linkedConditions.length>1)throw new Error(`Agent "${node.data.title}" has more than one condition node. Use one condition per agent for now.`);
    const dependencies=edges.filter(edge=>agentIds.has(edge.source)&&edge.target===node.id).map(edge=>edge.source);
@@ -156,7 +157,7 @@ function Studio(){
      return [...new Set([...(node.data.tools??[]),...attached.map(candidate=>candidate.data.toolName!).filter(Boolean)])];
     })(),
     max_retries:node.data.maxRetries??0,
-    timeout_seconds:node.data.timeoutSeconds&&node.data.timeoutSeconds>0?node.data.timeoutSeconds:undefined,
+    timeout_seconds:node.data.timeoutSeconds,
     depends_on:[...new Set(dependencies)],
     ...(condition?{condition}:{})
    };
@@ -164,6 +165,7 @@ function Studio(){
  };
  const saveDefinitionToApi=async()=>{
   if(!apiKey.trim()){setConnectionOpen(true);notify("Connect to the API to save a reusable definition");return;}
+  if(workflowTimeoutSeconds!==undefined&&(!Number.isFinite(workflowTimeoutSeconds)||workflowTimeoutSeconds<=0)){notify("Workflow timeout must be greater than zero");return;}
   let agents;
   try{agents=buildAgentPayload();}catch(error){notify(error instanceof Error?error.message:"Invalid workflow graph");return;}
   const workflowName=name.trim()||"Untitled workflow";
@@ -296,6 +298,7 @@ function Studio(){
  const runWorkflow=async()=>{
   if(!apiKey.trim()){notify("Add your bearer API key in connection settings");return;}
   if(!task.trim()){notify("Enter a task for this workflow");return;}
+  if(workflowTimeoutSeconds!==undefined&&(!Number.isFinite(workflowTimeoutSeconds)||workflowTimeoutSeconds<=0)){notify("Workflow timeout must be greater than zero");return;}
   let agents;
   try{agents=buildAgentPayload();}catch(error){notify(error instanceof Error?error.message:"Invalid workflow graph");return;}
   setRunning(true);setExecution(null);setExecutionEvents([]);setActiveExecutionId(null);
