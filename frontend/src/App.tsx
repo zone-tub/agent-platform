@@ -106,7 +106,7 @@ function Studio(){
    const response=await fetch(apiUrl("/workflows/runs?limit=1"),{headers:{Authorization:"Bearer "+apiKey}});
    if(!response.ok)throw new Error(response.status===401?"API key was rejected":response.status===503?"API authentication or runtime is not configured":`API returned ${response.status}`);
    localStorage.setItem("agent-platform-api-url",apiBaseUrl.trim().replace(/\/+$/,""));
-   setConnectionStatus("connected");notify("Connected to Agent Platform API");
+   setConnectionStatus("connected");notify("Connected to Agent Platform API");void loadRecentRuns();
   }catch(error){setConnectionStatus("error");notify(error instanceof Error?error.message:"Could not connect to API");}
  };
  const cancelWorkflow=async()=>{
@@ -178,7 +178,7 @@ function Studio(){
    const statusPayload=await statusResponse.json().catch(()=>({}));
    if(!statusResponse.ok)throw new Error(typeof statusPayload.detail==="string"?statusPayload.detail:`Could not read final execution status (${statusResponse.status})`);
    setExecution({id:executionId,status:statusPayload.status,error:statusPayload.error??undefined});
-   notify(statusPayload.status==="completed"?"Workflow completed":`Workflow ${statusPayload.status}`);
+   notify(statusPayload.status==="completed"?"Workflow completed":`Workflow ${statusPayload.status}`);void loadRecentRuns();
   }catch(error){notify(error instanceof Error?error.message:"Workflow execution failed");}
   finally{setRunning(false);setActiveExecutionId(null);setCancelling(false);}
  };
