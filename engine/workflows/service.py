@@ -817,12 +817,19 @@ class WorkflowExecutionService:
         return persisted.get("definition") if persisted is not None else None
 
     def save_definition(
-        self, definition: WorkflowDefinition, *, owner_id: str | None = None
+        self,
+        definition: WorkflowDefinition,
+        *,
+        owner_id: str | None = None,
+        canvas: dict[str, Any] | None = None,
     ) -> int:
         """Validate and persist a reusable workflow definition as a new version."""
+        data = self._definition_data(definition)
+        if canvas is not None:
+            data["canvas"] = canvas
         return self.repository.save_definition(
             definition.name,
-            self._definition_data(definition),
+            data,
             datetime.now(timezone.utc),
             owner_id,
         )
