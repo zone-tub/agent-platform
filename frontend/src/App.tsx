@@ -47,13 +47,15 @@ function Studio(){
  const [apiBaseUrl,setApiBaseUrl]=useState(()=>localStorage.getItem("agent-platform-api-url")??"http://127.0.0.1:8000");
  const [apiKey,setApiKey]=useState("");
  const [task,setTask]=useState("Research the topic and provide a concise, structured summary.");
+ const [maxConcurrency,setMaxConcurrency]=useState(10);
+ const [workflowTimeoutSeconds,setWorkflowTimeoutSeconds]=useState<number|undefined>(undefined);
  const [connectionStatus,setConnectionStatus]=useState<"disconnected"|"checking"|"connected"|"error">("disconnected");
  type ExecutionEvent={name:string;timestamp:string;workflow_id:string;agent_id?:string|null;data?:Record<string,unknown>};
  type HistoryRun={execution_id:string;workflow_name:string;status:string;task:string;started_at:string;finished_at:string|null};
  type ExecutionResult={agent_id:string;output:unknown};
  type ApprovalRequest={approval_id:string;execution_id:string;agent_id:string;tool_name:string;arguments:Record<string,unknown>;status:string;created_at:string;resolved_at:string|null;decided_by:string|null};
  type AvailableTool={name:string;description:string;parameters:Record<string,unknown>;requires_approval:boolean};
- type SavedDefinition={name:string;version:number;created_at:string;definition:{agents:Array<{id:string;name:string;instructions:string;model?:string;tools?:string[];max_retries?:number;timeout_seconds?:number;depends_on?:string[]}>;canvas?:{nodes:WorkflowNode[];edges:typeof initialEdges}}};
+ type SavedDefinition={name:string;version:number;created_at:string;definition:{agents:Array<{id:string;name:string;instructions:string;model?:string;tools?:string[];max_retries?:number;timeout_seconds?:number;depends_on?:string[]}>;max_concurrency?:number;timeout_seconds?:number;canvas?:{nodes:WorkflowNode[];edges:typeof initialEdges}}};
  const [savedDefinitions,setSavedDefinitions]=useState<SavedDefinition[]>([]);
  const [definitionsLoading,setDefinitionsLoading]=useState(false);
  const [availableTools,setAvailableTools]=useState<AvailableTool[]>([]);
@@ -75,7 +77,7 @@ function Studio(){
  const {screenToFlowPosition,fitView}=useReactFlow<WorkflowNode>();
  const selected=nodes.find(n=>n.id===selectedId)??null;
  const filtered=useMemo(()=>palette.filter(p=>(p.title+" "+p.description).toLowerCase().includes(query.toLowerCase())),[query]);
- useEffect(()=>{const raw=localStorage.getItem("agent-platform-workflow");if(raw){try{const draft=JSON.parse(raw) as {nodes:WorkflowNode[];edges:typeof initialEdges;name?:string};if(draft.nodes?.length)setNodes(draft.nodes);if(draft.edges)setEdges(draft.edges);if(draft.name)setName(draft.name);}catch{/* Keep starter draft. */}}},[setNodes,setEdges]);
+ useEffect(()=>{const raw=localStorage.getItem("agent-platform-workflow");if(raw){try{const draft=JSON.parse(raw) as {nodes:WorkflowNode[];edges:typeof initialEdges;name?:string;max_concurrency?:number;timeout_seconds?:number};if(draft.nodes?.length)setNodes(draft.nodes);if(draft.edges)setEdges(draft.edges);if(draft.name)setName(draft.name);if(draft.max_concurrency)setMaxConcurrency(draft.max_concurrency);if(draft.timeout_seconds)setWorkflowTimeoutSeconds(draft.timeout_seconds);}catch{/* Keep starter draft. */}}},[setNodes,setEdges]);
  useEffect(()=>{if(loadingSavedDefinition.current){loadingSavedDefinition.current=false;return;}setSaved(false);},[nodes,edges,name]);
  const notify=(message:string)=>{setToast(message);window.setTimeout(()=>setToast(""),2500);};
  const connect=useCallback((connection:Connection)=>setEdges(current=>addEdge({...connection,animated:true,style:{stroke:"#8277ef",strokeWidth:1.8}},current)),[setEdges]);
@@ -83,8 +85,8 @@ function Studio(){
  const dragStart=(event:DragEvent,kind:NodeKind)=>{event.dataTransfer.setData("application/agent-node",kind);event.dataTransfer.effectAllowed="move";};
  const drop=(event:React.DragEvent)=>{event.preventDefault();const kind=event.dataTransfer.getData("application/agent-node") as NodeKind;if(palette.some(p=>p.kind===kind))addNode(kind,screenToFlowPosition({x:event.clientX,y:event.clientY}));};
  const update=(patch:Partial<WorkflowNodeData>)=>{if(selectedId)setNodes(current=>current.map(n=>n.id===selectedId?{...n,data:{...n.data,...patch}}:n));};
- const save=()=>{localStorage.setItem("agent-platform-workflow",JSON.stringify({name,nodes,edges}));setSaved(true);notify("Workflow draft saved on this device");};
- const exportJson=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({name,nodes,edges},null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="agent-workflow.json";a.click();URL.revokeObjectURL(url);notify("Workflow JSON exported");};
+ const save=()=>{localStorage.setItem("agent-platform-workflow",JSON.stringify({name,nodes,edges,max_concurrency:maxConcurrency,timeout_seconds:workflowTimeoutSeconds}));setSaved(true);notify("Workflow draft saved on this device");};
+ const exportJson=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({name,nodes,edges,max_concurrency:maxConcurrency,timeout_seconds:workflowTimeoutSeconds},null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="agent-workflow.json";a.click();URL.revokeObjectURL(url);notify("Workflow JSON exported");};
  const duplicate=()=>{if(!selected)return;const copy={...selected,id:selected.id+"-copy-"+Date.now(),position:{x:selected.position.x+45,y:selected.position.y+65}};setNodes(current=>[...current,copy]);setSelectedId(copy.id);};
  const remove=()=>{setNodes(current=>current.filter(n=>n.id!==selectedId));setEdges(current=>current.filter(e=>e.source!==selectedId&&e.target!==selectedId));setSelectedId(null);};
  const apiUrl=(path:string)=>apiBaseUrl.trim().replace(/\/+$/,"")+path;
@@ -171,7 +173,7 @@ function Studio(){
    const response=await fetch(apiUrl(path),{
     method:existing?"PUT":"POST",
     headers:{Authorization:"Bearer "+apiKey,"Content-Type":"application/json"},
-    body:JSON.stringify({name:workflowName,mode:"graph",agents,canvas:{nodes,edges}})
+    body:JSON.stringify({name:workflowName,mode:"graph",agents,max_concurrency:maxConcurrency,timeout_seconds:workflowTimeoutSeconds,canvas:{nodes,edges}})
    });
    const payload=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Could not save workflow (${response.status})`);
@@ -200,9 +202,9 @@ function Studio(){
     })));
    }
    loadingSavedDefinition.current=true;
-   setName(payload.name??definitionName);setNodes(nextNodes);setEdges(nextEdges);
+   setName(payload.name??definitionName);setNodes(nextNodes);setEdges(nextEdges);setMaxConcurrency(definition.max_concurrency??10);setWorkflowTimeoutSeconds(definition.timeout_seconds??undefined);
    setSelectedId(nextNodes[0]?.id??null);
-   localStorage.setItem("agent-platform-workflow",JSON.stringify({name:payload.name??definitionName,nodes:nextNodes,edges:nextEdges}));
+   localStorage.setItem("agent-platform-workflow",JSON.stringify({name:payload.name??definitionName,nodes:nextNodes,edges:nextEdges,max_concurrency:definition.max_concurrency??10,timeout_seconds:definition.timeout_seconds}));
    setSaved(true);setConnectionOpen(false);
    notify(`Loaded ${definitionName} · version ${payload.version}`);
   }catch(error){notify(error instanceof Error?error.message:"Could not load workflow definition");}
@@ -300,7 +302,7 @@ function Studio(){
   try{
    const response=await fetch(apiUrl("/workflows/runs"),{
     method:"POST",headers:{Authorization:"Bearer "+apiKey,"Content-Type":"application/json"},
-    body:JSON.stringify({name:name.trim()||"Untitled workflow",task:task.trim(),mode:"graph",agents})
+    body:JSON.stringify({name:name.trim()||"Untitled workflow",task:task.trim(),mode:"graph",agents,max_concurrency:maxConcurrency,timeout_seconds:workflowTimeoutSeconds})
    });
    const payload=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Workflow request failed (${response.status})`);
@@ -424,7 +426,7 @@ function Studio(){
     <div className="field-group"><label htmlFor="api-url">API BASE URL</label><input id="api-url" value={apiBaseUrl} onChange={event=>{setApiBaseUrl(event.target.value);setConnectionStatus("disconnected");}} placeholder="http://127.0.0.1:8000"/></div>
     <div className="field-group"><label htmlFor="api-key">BEARER API KEY</label><input id="api-key" type="password" autoComplete="off" value={apiKey} onChange={event=>{setApiKey(event.target.value);setConnectionStatus("disconnected");setAvailableTools([]);}} placeholder="Paste your API key"/></div>
     <div className="connection-line"><span className={"connection-indicator "+connectionStatus}/>{connectionStatus==="connected"?"API connection verified":connectionStatus==="checking"?"Checking API…":connectionStatus==="error"?"Connection failed":"Not connected"}<button className="secondary-action" disabled={connectionStatus==="checking"||running} onClick={connectApi}>Test connection</button></div>
-    <div className="field-group task-field"><label htmlFor="workflow-task">WORKFLOW TASK</label><textarea id="workflow-task" rows={3} value={task} onChange={event=>setTask(event.target.value)} placeholder="What should the agents accomplish?"/></div>
+    <div className="field-group task-field"><label htmlFor="workflow-task">WORKFLOW TASK</label><textarea id="workflow-task" rows={3} value={task} onChange={event=>setTask(event.target.value)} placeholder="What should the agents accomplish?"/></div><div className="workflow-runtime-settings"><div className="field-group"><label htmlFor="workflow-concurrency">MAX CONCURRENT AGENTS</label><input id="workflow-concurrency" type="number" min="1" step="1" value={maxConcurrency} onChange={event=>setMaxConcurrency(Math.max(1,Math.floor(Number(event.target.value)||1)))}/><span className="field-hint">Upper limit for agents running at the same time.</span></div><div className="field-group"><label htmlFor="workflow-timeout">WORKFLOW TIMEOUT (SECONDS)</label><input id="workflow-timeout" type="number" min="0.1" step="1" value={workflowTimeoutSeconds??""} onChange={event=>setWorkflowTimeoutSeconds(event.target.value===""?undefined:Number(event.target.value))} placeholder="No workflow timeout"/><span className="field-hint">Leave empty for no workflow-level timeout.</span></div></div>
     <div className="integration-note">Only AI agent nodes are submitted. Trigger, tool, condition and output blocks remain visual-only in this integration milestone. Agent-to-agent connections become execution dependencies.</div>
     {execution&&<div className="execution-status"><span>Latest run</span><strong>{execution.status}</strong><small>{execution.id}</small>{execution.error&&<p>{execution.error}</p>}</div>}
     {executionEvents.length>0&&<div className="event-feed"><div className="event-feed-heading"><strong>Live execution events</strong><span>{executionEvents.length} received</span></div><div className="event-feed-list">{executionEvents.slice().reverse().map((event,index)=><div className="event-row" key={event.timestamp+event.name+index}><span className="event-marker"/><div><strong>{event.name.replace(/\./g," · ")}</strong><small>{event.agent_id?("Agent: "+event.agent_id):new Date(event.timestamp).toLocaleTimeString()}</small></div></div>)}</div></div>}
