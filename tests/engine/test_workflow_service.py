@@ -2372,3 +2372,50 @@ async def test_api_rejects_definition_name_mismatch_on_update():
             },
         )
     assert response.status_code == 422
+
+@pytest.mark.asyncio
+async def test_workflow_definition_api_persists_canvas_metadata(tmp_path):
+    from httpx import ASGITransport, AsyncClient
+    from engine.persistence import WorkflowRepository
+    from services.api.app import create_app
+
+    repository = WorkflowRepository(f"sqlite:///{tmp_path / 'canvas-definition.db'}")
+    service = WorkflowExecutionService(RecordingRunner(), repository=repository)
+    api_key = "canvas-definition-owner-key-is-longer-than-thirty-two-characters"
+    app = create_app(
+        service,
+        api_keys={api_key: {"subject": "canvas-owner", "roles": ["user"]}},
+    )
+    canvas = {
+        "nodes": [
+            {
+                "id": "agent-one",
+                "type": "workflow",
+                "position": {"x": 120, "y": 240},
+                "data": {"kind": "agent", "title": "Researcher"},
+            }
+        ],
+        "edges": [{"id": "edge-one", "source": "start", "target": "agent-one"}],
+    }
+    headers = {"Authorization": f"Bearer {api_key}"}
+    payload = {
+        "name": "Canvas workflow",
+        "mode": "graph",
+        "agents": [
+            {
+                "id": "agent-one",
+                "name": "Researcher",
+                "instructions": "Research the topic.",
+            }
+        ],
+        "canvas": canvas,
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        created = await client.post("/workflows/definitions", headers=headers, json=payload)
+        loaded = await client.get("/workflows/definitions/Canvas%20workflow", headers=headers)
+
+    assert created.status_code == 201
+    assert created.json()["definition"]["canvas"] == canvas
+    assert loaded.status_code == 200
+    assert loaded.json()["definition"]["canvas"] == canvas
