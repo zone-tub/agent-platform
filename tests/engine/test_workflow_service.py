@@ -2419,3 +2419,60 @@ async def test_workflow_definition_api_persists_canvas_metadata(tmp_path):
     assert created.json()["definition"]["canvas"] == canvas
     assert loaded.status_code == 200
     assert loaded.json()["definition"]["canvas"] == canvas
+
+@pytest.mark.asyncio
+async def test_tool_catalog_api_lists_only_globally_allowed_tools():
+    from httpx import ASGITransport, AsyncClient
+    from engine.tools import Tool, ToolPermissions, ToolRegistry
+    from services.api.app import create_app
+
+    registry = ToolRegistry()
+    registry.register(
+        Tool(
+            name="lookup_record",
+            description="Look up a record by identifier.",
+            handler=lambda record_id: {"id": record_id},
+            parameters={
+                "type": "object",
+                "properties": {"record_id": {"type": "string"}},
+                "required": ["record_id"],
+            },
+            requires_approval=True,
+        )
+    )
+    registry.register(
+        Tool(
+            name="internal_delete",
+            description="Delete an internal record.",
+            handler=lambda record_id: {"deleted": record_id},
+        )
+    )
+
+    class CatalogRunner:
+        tool_registry = registry
+        permissions = ToolPermissions(frozenset({"lookup_record"}))
+
+        async def run(self, agent, context):
+            return AgentResult(agent.id, "done")
+
+    service = WorkflowExecutionService(CatalogRunner())
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(service, api_keys=TEST_API_KEYS)),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
+    ) as client:
+        response = await client.get("/tools")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "name": "lookup_record",
+            "description": "Look up a record by identifier.",
+            "parameters": {
+                "type": "object",
+                "properties": {"record_id": {"type": "string"}},
+                "required": ["record_id"],
+            },
+            "requires_approval": True,
+        }
+    ]
