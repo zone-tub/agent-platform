@@ -362,20 +362,6 @@ class WorkflowRepository:
     def list_definitions(self, owner_id: str | None = None) -> list[dict[str, Any]]:
         """Return each owner's latest immutable workflow definition."""
         with self.sessions() as session:
-            latest_versions = (
-                select(
-                    WorkflowDefinitionVersionRecord.name,
-                    WorkflowDefinitionVersionRecord.owner_id,
-                    # The maximum version is global per name; filtering by owner
-                    # after selecting it would hide an owner's earlier versions.
-                    WorkflowDefinitionVersionRecord.version,
-                )
-                .where(WorkflowDefinitionVersionRecord.owner_id == owner_id)
-                .order_by(
-                    WorkflowDefinitionVersionRecord.name,
-                    WorkflowDefinitionVersionRecord.version.desc(),
-                )
-            )
             records = session.scalars(
                 select(WorkflowDefinitionVersionRecord)
                 .where(WorkflowDefinitionVersionRecord.owner_id == owner_id)
