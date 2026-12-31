@@ -55,6 +55,9 @@ function Studio(){
  type SavedDefinition={name:string;version:number;created_at:string;definition:{agents:Array<{id:string;name:string;instructions:string;model?:string;depends_on?:string[]}>;canvas?:{nodes:WorkflowNode[];edges:typeof initialEdges}}};
  const [savedDefinitions,setSavedDefinitions]=useState<SavedDefinition[]>([]);
  const [definitionsLoading,setDefinitionsLoading]=useState(false);
+ const [definitionVersions,setDefinitionVersions]=useState<Record<string,Array<{version:number;created_at:string}>>>({});
+ const [versionsLoadingFor,setVersionsLoadingFor]=useState<string|null>(null);
+ const [expandedDefinition,setExpandedDefinition]=useState<string|null>(null);
  const [execution,setExecution]=useState<{id:string;status:string;error?:string;results?:ExecutionResult[];task?:string}|null>(null);
  const [executionEvents,setExecutionEvents]=useState<ExecutionEvent[]>([]);
  const [recentRuns,setRecentRuns]=useState<HistoryRun[]>([]);
@@ -94,6 +97,18 @@ function Studio(){
   }catch(error){notify(error instanceof Error?error.message:"Could not load saved workflows");}
   finally{setDefinitionsLoading(false);}
  };
+ const loadDefinitionVersions=async(definitionName:string)=>{
+  if(expandedDefinition===definitionName){setExpandedDefinition(null);return;}
+  setExpandedDefinition(definitionName);
+  setVersionsLoadingFor(definitionName);
+  try{
+   const response=await fetch(apiUrl("/workflows/definitions/"+encodeURIComponent(definitionName)+"/versions"),{headers:{Authorization:"Bearer "+apiKey}});
+   const payload=await response.json().catch(()=>[]);
+   if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Could not load versions (${response.status})`);
+   setDefinitionVersions(current=>({...current,[definitionName]:Array.isArray(payload)?payload:[]}));
+  }catch(error){notify(error instanceof Error?error.message:"Could not load definition versions");}
+  finally{setVersionsLoadingFor(null);}
+ };
  const saveDefinitionToApi=async()=>{
   if(!apiKey.trim()){setConnectionOpen(true);notify("Connect to the API to save a reusable definition");return;}
   const agentNodes=nodes.filter(node=>node.data.kind==="agent");
@@ -122,9 +137,10 @@ function Studio(){
    notify(`Saved ${workflowName} as version ${payload.version}`);
   }catch(error){notify(error instanceof Error?error.message:"Could not save workflow definition");}
  };
- const loadDefinition=async(definitionName:string)=>{
+ const loadDefinition=async(definitionName:string,version?:number)=>{
   try{
-   const response=await fetch(apiUrl("/workflows/definitions/"+encodeURIComponent(definitionName)),{headers:{Authorization:"Bearer "+apiKey}});
+   const versionPath=version===undefined?"":"/versions/"+version;
+   const response=await fetch(apiUrl("/workflows/definitions/"+encodeURIComponent(definitionName)+versionPath),{headers:{Authorization:"Bearer "+apiKey}});
    const payload=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Could not load workflow (${response.status})`);
    const definition=payload.definition as SavedDefinition["definition"];
@@ -377,7 +393,7 @@ function Studio(){
     {executionEvents.length>0&&<div className="event-feed"><div className="event-feed-heading"><strong>Live execution events</strong><span>{executionEvents.length} received</span></div><div className="event-feed-list">{executionEvents.slice().reverse().map((event,index)=><div className="event-row" key={event.timestamp+event.name+index}><span className="event-marker"/><div><strong>{event.name.replace(/\./g," · ")}</strong><small>{event.agent_id?("Agent: "+event.agent_id):new Date(event.timestamp).toLocaleTimeString()}</small></div></div>)}</div></div>}
     {execution?.results&&execution.results.length>0&&<div className="history-results"><strong>Agent outputs</strong>{execution.results.map(result=><div className="history-result" key={result.agent_id}><span>{result.agent_id}</span><pre>{typeof result.output==="string"?result.output:JSON.stringify(result.output,null,2)}</pre></div>)}</div>}
     <div className="approval-section"><div className="approval-heading"><strong>Human approvals</strong><button className="secondary-action" disabled={approvalsLoading||!execution?.id} onClick={()=>execution&&loadApprovals(execution.id)}>{approvalsLoading?"Loading…":"Refresh"}</button></div>{approvalError?<p className="approval-note">{approvalError}</p>:approvals.length===0?<p className="approval-note">No approval requests for this execution.</p>:<div className="approval-list">{approvals.map(item=><div className="approval-card" key={item.approval_id}><div className="approval-card-top"><div><strong>{item.tool_name}</strong><small>Agent · {item.agent_id}</small></div><span className={"approval-status "+item.status}>{item.status.replace(/_/g," ")}</span></div><pre>{JSON.stringify(item.arguments,null,2)}</pre>{item.status==="pending"&&<div className="approval-actions"><button disabled={decidingApproval!==null} onClick={()=>decideApproval(item.approval_id,false)}>Reject</button><button disabled={decidingApproval!==null} onClick={()=>decideApproval(item.approval_id,true)}>{decidingApproval===item.approval_id?"Submitting…":"Approve"}</button></div>}{item.decided_by&&<small className="approval-decider">Decided by {item.decided_by}</small>}</div>)}</div>}</div>
-    <div className="history-section"><div className="history-heading"><strong>Saved workflow definitions</strong><button className="secondary-action" disabled={definitionsLoading||!apiKey.trim()} onClick={refreshDefinitions}>{definitionsLoading?"Loading…":"Refresh"}</button></div>{savedDefinitions.length===0?<p className="history-empty">No saved definitions loaded. Test the API connection, then refresh.</p>:<div className="history-list">{savedDefinitions.map(item=><button className="history-item" key={item.name} onClick={()=>loadDefinition(item.name)}><span className="history-item-main"><strong>{item.name}</strong><small>Version {item.version}</small></span><span className="history-status completed">Load</span></button>)}</div>}</div>
+    <div className="history-section"><div className="history-heading"><strong>Saved workflow definitions</strong><button className="secondary-action" disabled={definitionsLoading||!apiKey.trim()} onClick={refreshDefinitions}>{definitionsLoading?"Loading…":"Refresh"}</button></div>{savedDefinitions.length===0?<p className="history-empty">No saved definitions loaded. Test the API connection, then refresh.</p>:<div className="history-list">{savedDefinitions.map(item=><div className="definition-history-item" key={item.name}><div className="history-item"><span className="history-item-main"><strong>{item.name}</strong><small>Latest · version {item.version}</small></span><button className="secondary-action" onClick={()=>loadDefinition(item.name)}>Load latest</button><button className="secondary-action" disabled={versionsLoadingFor===item.name} onClick={()=>loadDefinitionVersions(item.name)}>{versionsLoadingFor===item.name?"Loading…":expandedDefinition===item.name?"Hide versions":"Versions"}</button></div>{expandedDefinition===item.name&&<div className="history-list">{(definitionVersions[item.name]??[]).map(version=><button className="history-item" key={version.version} onClick={()=>loadDefinition(item.name,version.version)}><span className="history-item-main"><strong>Version {version.version}</strong><small>{new Date(version.created_at).toLocaleString()}</small></span><span className="history-status completed">Load</span></button>)}</div>}</div>)}</div>}</div>
     <div className="history-section"><div className="history-heading"><strong>Recent executions</strong><button className="secondary-action" disabled={historyLoading||!apiKey.trim()} onClick={loadRecentRuns}>{historyLoading?"Loading…":"Refresh"}</button></div>{recentRuns.length===0?<p className="history-empty">No recent runs loaded. Refresh to view execution history.</p>:<div className="history-list">{recentRuns.map(run=><button className={"history-item"+(execution?.id===run.execution_id?" selected":"")} key={run.execution_id} disabled={running} onClick={()=>viewHistoricalRun(run)}><span className="history-item-main"><strong>{run.workflow_name}</strong><small>{run.task}</small></span><span className={"history-status "+run.status}>{run.status}</span></button>)}</div>}</div>
     <div className="modal-actions">{running&&<button className="cancel-action" disabled={cancelling||!activeExecutionId} onClick={cancelWorkflow}>{cancelling?"Cancelling…":"Cancel run"}</button>}<button className="secondary-action" onClick={()=>setConnectionOpen(false)} disabled={running}>Close</button><button className="run-button" disabled={running||!apiKey.trim()||!task.trim()} onClick={runWorkflow}>{running?"Executing…":"Start execution"} <Play size={13} fill="currentColor"/></button></div>
    </section>

@@ -26,7 +26,7 @@ Open http://localhost:5173.
 - Duplicate and delete nodes
 - Save a browser-local draft and export the graph as JSON
 - Save reusable workflow definitions to the API, including all canvas nodes, positions, node data and edges
-- Load the latest owner-scoped saved definition from the API; each server save creates an immutable version
+- Browse immutable versions of owner-scoped saved definitions and load either the latest version or a specific historical version
 - Canvas zoom, pan, fit-to-view and minimap
 
 ## Connect to the API
