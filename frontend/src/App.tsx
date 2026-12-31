@@ -78,7 +78,7 @@ function Studio(){
  const selected=nodes.find(n=>n.id===selectedId)??null;
  const filtered=useMemo(()=>palette.filter(p=>(p.title+" "+p.description).toLowerCase().includes(query.toLowerCase())),[query]);
  useEffect(()=>{const raw=localStorage.getItem("agent-platform-workflow");if(raw){try{const draft=JSON.parse(raw) as {nodes:WorkflowNode[];edges:typeof initialEdges;name?:string;max_concurrency?:number;timeout_seconds?:number};if(draft.nodes?.length)setNodes(draft.nodes);if(draft.edges)setEdges(draft.edges);if(draft.name)setName(draft.name);if(draft.max_concurrency)setMaxConcurrency(draft.max_concurrency);if(draft.timeout_seconds)setWorkflowTimeoutSeconds(draft.timeout_seconds);}catch{/* Keep starter draft. */}}},[setNodes,setEdges]);
- useEffect(()=>{if(loadingSavedDefinition.current){loadingSavedDefinition.current=false;return;}setSaved(false);},[nodes,edges,name]);
+ useEffect(()=>{if(loadingSavedDefinition.current){loadingSavedDefinition.current=false;return;}setSaved(false);},[nodes,edges,name,maxConcurrency,workflowTimeoutSeconds]);
  const notify=(message:string)=>{setToast(message);window.setTimeout(()=>setToast(""),2500);};
  const connect=useCallback((connection:Connection)=>setEdges(current=>addEdge({...connection,animated:true,style:{stroke:"#8277ef",strokeWidth:1.8}},current)),[setEdges]);
  const addNode=(kind:NodeKind,position?:{x:number;y:number})=>{const item=palette.find(p=>p.kind===kind)!;const id=kind+"-"+Date.now();const node:WorkflowNode={id,type:"workflow",position:position??{x:320+Math.random()*120,y:220+Math.random()*100},data:{kind,title:kind==="agent"?"New agent":item.title,description:item.description,model:"gpt-4o",prompt:"",conditionFieldPath:"approved",conditionEquals:"true",toolName:""}};setNodes(current=>[...current,node]);setSelectedId(id);};
@@ -177,7 +177,7 @@ function Studio(){
    });
    const payload=await response.json().catch(()=>({}));
    if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Could not save workflow (${response.status})`);
-   localStorage.setItem("agent-platform-workflow",JSON.stringify({name,nodes,edges}));
+   localStorage.setItem("agent-platform-workflow",JSON.stringify({name,nodes,edges,max_concurrency:maxConcurrency,timeout_seconds:workflowTimeoutSeconds}));
    setSaved(true);
    await refreshDefinitions();
    notify(`Saved ${workflowName} as version ${payload.version}`);
