@@ -48,8 +48,12 @@ function Studio(){
  const [task,setTask]=useState("Research the topic and provide a concise, structured summary.");
  const [connectionStatus,setConnectionStatus]=useState<"disconnected"|"checking"|"connected"|"error">("disconnected");
  type ExecutionEvent={name:string;timestamp:string;workflow_id:string;agent_id?:string|null;data?:Record<string,unknown>};
- const [execution,setExecution]=useState<{id:string;status:string;error?:string}|null>(null);
+ type HistoryRun={execution_id:string;workflow_name:string;status:string;task:string;started_at:string;finished_at:string|null};
+ type ExecutionResult={agent_id:string;output:unknown};
+ const [execution,setExecution]=useState<{id:string;status:string;error?:string;results?:ExecutionResult[];task?:string}|null>(null);
  const [executionEvents,setExecutionEvents]=useState<ExecutionEvent[]>([]);
+ const [recentRuns,setRecentRuns]=useState<HistoryRun[]>([]);
+ const [historyLoading,setHistoryLoading]=useState(false);
  const [running,setRunning]=useState(false);
  const [activeExecutionId,setActiveExecutionId]=useState<string|null>(null);
  const [cancelling,setCancelling]=useState(false);
@@ -68,7 +72,33 @@ function Studio(){
  const exportJson=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({name,nodes,edges},null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="agent-workflow.json";a.click();URL.revokeObjectURL(url);notify("Workflow JSON exported");};
  const duplicate=()=>{if(!selected)return;const copy={...selected,id:selected.id+"-copy-"+Date.now(),position:{x:selected.position.x+45,y:selected.position.y+65}};setNodes(current=>[...current,copy]);setSelectedId(copy.id);};
  const remove=()=>{setNodes(current=>current.filter(n=>n.id!==selectedId));setEdges(current=>current.filter(e=>e.source!==selectedId&&e.target!==selectedId));setSelectedId(null);};
- const apiUrl=(path:string)=>apiBaseUrl.trim().replace(/\/+$/,"")+path;
+ const apiUrl=(path:string)=>apiBaseUrl.trim().replace(/\\/+$/,"")+path;
+ const loadRecentRuns=async()=>{
+  if(!apiKey.trim())return;
+  setHistoryLoading(true);
+  try{
+   const response=await fetch(apiUrl("/workflows/runs?limit=10"),{headers:{Authorization:"Bearer "+apiKey}});
+   const payload=await response.json().catch(()=>[]);
+   if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Could not load run history (${response.status})`);
+   setRecentRuns(Array.isArray(payload)?payload:[]);
+  }catch(error){notify(error instanceof Error?error.message:"Could not load run history");}
+  finally{setHistoryLoading(false);}
+ };
+ const viewHistoricalRun=async(run:HistoryRun)=>{
+  try{
+   const [detailResponse,eventsResponse]=await Promise.all([
+    fetch(apiUrl("/workflows/runs/"+encodeURIComponent(run.execution_id)),{headers:{Authorization:"Bearer "+apiKey}}),
+    fetch(apiUrl("/workflows/runs/"+encodeURIComponent(run.execution_id)+"/events/history"),{headers:{Authorization:"Bearer "+apiKey}})
+   ]);
+   const detail=await detailResponse.json().catch(()=>({}));
+   const events=await eventsResponse.json().catch(()=>[]);
+   if(!detailResponse.ok)throw new Error(typeof detail.detail==="string"?detail.detail:`Could not load execution (${detailResponse.status})`);
+   if(!eventsResponse.ok)throw new Error("Could not load execution event history");
+   setExecution({id:run.execution_id,status:detail.status,error:detail.error??undefined,results:detail.results??[],task:detail.task});
+   setExecutionEvents(Array.isArray(events)?events:[]);
+   notify("Loaded execution details");
+  }catch(error){notify(error instanceof Error?error.message:"Could not load execution details");}
+ };
  const connectApi=async()=>{
   if(!apiBaseUrl.trim()||!apiKey.trim()){notify("Enter the API URL and bearer key first");return;}
   setConnectionStatus("checking");
@@ -76,7 +106,7 @@ function Studio(){
    const response=await fetch(apiUrl("/workflows/runs?limit=1"),{headers:{Authorization:"Bearer "+apiKey}});
    if(!response.ok)throw new Error(response.status===401?"API key was rejected":response.status===503?"API authentication or runtime is not configured":`API returned ${response.status}`);
    localStorage.setItem("agent-platform-api-url",apiBaseUrl.trim().replace(/\/+$/,""));
-   setConnectionStatus("connected");notify("Connected to Agent Platform API");
+   setConnectionStatus("connected");notify("Connected to Agent Platform API");void loadRecentRuns();
   }catch(error){setConnectionStatus("error");notify(error instanceof Error?error.message:"Could not connect to API");}
  };
  const cancelWorkflow=async()=>{
@@ -193,6 +223,7 @@ function Studio(){
    }else{
     notify(snapshot.status==="completed"?"Workflow completed":`Workflow ${snapshot.status}`);
    }
+   void loadRecentRuns();
   }catch(error){notify(error instanceof Error?error.message:"Workflow execution failed");}
   finally{setRunning(false);setActiveExecutionId(null);setCancelling(false);}
  };
@@ -234,6 +265,8 @@ function Studio(){
     <div className="integration-note">Only AI agent nodes are submitted. Trigger, tool, condition and output blocks remain visual-only in this integration milestone. Agent-to-agent connections become execution dependencies.</div>
     {execution&&<div className="execution-status"><span>Latest run</span><strong>{execution.status}</strong><small>{execution.id}</small>{execution.error&&<p>{execution.error}</p>}</div>}
     {executionEvents.length>0&&<div className="event-feed"><div className="event-feed-heading"><strong>Live execution events</strong><span>{executionEvents.length} received</span></div><div className="event-feed-list">{executionEvents.slice().reverse().map((event,index)=><div className="event-row" key={event.timestamp+event.name+index}><span className="event-marker"/><div><strong>{event.name.replace(/\./g," · ")}</strong><small>{event.agent_id?("Agent: "+event.agent_id):new Date(event.timestamp).toLocaleTimeString()}</small></div></div>)}</div></div>}
+    {execution?.results&&execution.results.length>0&&<div className="history-results"><strong>Agent outputs</strong>{execution.results.map(result=><div className="history-result" key={result.agent_id}><span>{result.agent_id}</span><pre>{typeof result.output==="string"?result.output:JSON.stringify(result.output,null,2)}</pre></div>)}</div>}
+    <div className="history-section"><div className="history-heading"><strong>Recent executions</strong><button className="secondary-action" disabled={historyLoading||!apiKey.trim()} onClick={loadRecentRuns}>{historyLoading?"Loading…":"Refresh"}</button></div>{recentRuns.length===0?<p className="history-empty">No recent runs loaded. Refresh to view execution history.</p>:<div className="history-list">{recentRuns.map(run=><button className={"history-item"+(execution?.id===run.execution_id?" selected":"")} key={run.execution_id} disabled={running} onClick={()=>viewHistoricalRun(run)}><span className="history-item-main"><strong>{run.workflow_name}</strong><small>{run.task}</small></span><span className={"history-status "+run.status}>{run.status}</span></button>)}</div>}</div>
     <div className="modal-actions">{running&&<button className="cancel-action" disabled={cancelling||!activeExecutionId} onClick={cancelWorkflow}>{cancelling?"Cancelling…":"Cancel run"}</button>}<button className="secondary-action" onClick={()=>setConnectionOpen(false)} disabled={running}>Close</button><button className="run-button" disabled={running||!apiKey.trim()||!task.trim()} onClick={runWorkflow}>{running?"Executing…":"Start execution"} <Play size={13} fill="currentColor"/></button></div>
    </section>
   </div>}
