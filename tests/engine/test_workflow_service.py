@@ -2264,3 +2264,111 @@ async def test_api_allows_configured_frontend_origin_and_authorization_preflight
             },
         )
         assert "access-control-allow-origin" not in rejected.headers
+
+
+@pytest.mark.asyncio
+async def test_api_persists_owner_scoped_workflow_definitions_and_versions(tmp_path):
+    from httpx import ASGITransport, AsyncClient
+    from engine.persistence import WorkflowRepository
+    from services.api.app import create_app
+
+    second_key = "second-test-api-key-that-is-longer-than-32-characters"
+    service = WorkflowExecutionService(
+        RecordingRunner(),
+        repository=WorkflowRepository(f"sqlite:///{tmp_path / 'definition-api.db'}"),
+    )
+    app = create_app(
+        service,
+        api_keys={
+            **TEST_API_KEYS,
+            second_key: {"subject": "another-user", "roles": ["user"]},
+        },
+    )
+    definition = {
+        "name": "Reusable research",
+        "mode": "sequential",
+        "agents": [
+            {
+                "id": "researcher",
+                "name": "Researcher",
+                "instructions": "Research the supplied topic.",
+            }
+        ],
+    }
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        owner_headers = {"Authorization": f"Bearer {TEST_API_KEY}"}
+        other_headers = {"Authorization": f"Bearer {second_key}"}
+
+        created = await client.post(
+            "/workflows/definitions", json=definition, headers=owner_headers
+        )
+        assert created.status_code == 201
+        assert created.json()["version"] == 1
+
+        listed = await client.get("/workflows/definitions", headers=owner_headers)
+        assert listed.status_code == 200
+        assert [item["name"] for item in listed.json()] == ["Reusable research"]
+
+        loaded = await client.get(
+            "/workflows/definitions/Reusable%20research", headers=owner_headers
+        )
+        assert loaded.status_code == 200
+        assert loaded.json()["definition"]["agents"][0]["id"] == "researcher"
+
+        hidden = await client.get(
+            "/workflows/definitions/Reusable%20research", headers=other_headers
+        )
+        assert hidden.status_code == 404
+
+        updated_definition = {
+            **definition,
+            "agents": [
+                {
+                    "id": "researcher",
+                    "name": "Researcher",
+                    "instructions": "Research and cite the supplied topic.",
+                }
+            ],
+        }
+        updated = await client.put(
+            "/workflows/definitions/Reusable%20research",
+            json=updated_definition,
+            headers=owner_headers,
+        )
+        assert updated.status_code == 200
+        assert updated.json()["version"] == 2
+
+        versions = await client.get(
+            "/workflows/definitions/Reusable%20research/versions",
+            headers=owner_headers,
+        )
+        assert versions.status_code == 200
+        assert [item["version"] for item in versions.json()] == [2, 1]
+
+        other_list = await client.get("/workflows/definitions", headers=other_headers)
+        assert other_list.status_code == 200
+        assert other_list.json() == []
+
+
+@pytest.mark.asyncio
+async def test_api_rejects_definition_name_mismatch_on_update():
+    from httpx import ASGITransport, AsyncClient
+    from services.api.app import create_app
+
+    service = WorkflowExecutionService(RecordingRunner())
+    async with AsyncClient(
+        transport=ASGITransport(app=create_app(service, api_keys=TEST_API_KEYS)),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {TEST_API_KEY}"},
+    ) as client:
+        response = await client.put(
+            "/workflows/definitions/expected-name",
+            json={
+                "name": "different-name",
+                "agents": [
+                    {"id": "agent", "name": "Agent", "instructions": "Work"}
+                ],
+            },
+        )
+    assert response.status_code == 422
