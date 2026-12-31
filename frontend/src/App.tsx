@@ -72,7 +72,7 @@ function Studio(){
  const exportJson=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({name,nodes,edges},null,2)],{type:"application/json"}));const a=document.createElement("a");a.href=url;a.download="agent-workflow.json";a.click();URL.revokeObjectURL(url);notify("Workflow JSON exported");};
  const duplicate=()=>{if(!selected)return;const copy={...selected,id:selected.id+"-copy-"+Date.now(),position:{x:selected.position.x+45,y:selected.position.y+65}};setNodes(current=>[...current,copy]);setSelectedId(copy.id);};
  const remove=()=>{setNodes(current=>current.filter(n=>n.id!==selectedId));setEdges(current=>current.filter(e=>e.source!==selectedId&&e.target!==selectedId));setSelectedId(null);};
- const apiUrl=(path:string)=>apiBaseUrl.trim().replace(/\\/+$/,"")+path;
+ const apiUrl=(path:string)=>apiBaseUrl.trim().replace(/\/+$/,"")+path;
  const loadRecentRuns=async()=>{
   if(!apiKey.trim())return;
   setHistoryLoading(true);
