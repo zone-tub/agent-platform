@@ -566,6 +566,30 @@ def create_app(
             timeout_seconds=request.timeout_seconds,
         )
 
+    @application.get("/tools", tags=["tools"])
+    async def list_available_tools(
+        authorization: str | None = Header(default=None),
+    ) -> list[dict[str, Any]]:
+        authenticate_api_key(authorization)
+        service = application.state.workflow_service
+        if service is None:
+            raise HTTPException(status_code=503, detail="Workflow runtime is not configured.")
+        runner = service.runner
+        registry = getattr(runner, "tool_registry", None)
+        permissions = getattr(runner, "permissions", None)
+        if registry is None or permissions is None:
+            return []
+        return [
+            {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+                "requires_approval": tool.requires_approval,
+            }
+            for tool in registry.list()
+            if permissions.allows(tool.name)
+        ]
+
     @application.get("/workflows/definitions", tags=["workflows"])
     async def list_workflow_definitions(
         authorization: str | None = Header(default=None),

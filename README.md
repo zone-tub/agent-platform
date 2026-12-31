@@ -25,7 +25,7 @@ npm install
 npm run dev
 ```
 
-The visual editor can connect to the FastAPI runtime using a bearer API key, submit AI-agent graph workflows, save and load owner-scoped reusable definitions (including full canvas layout and connections), monitor durable event history and live execution events, fall back to status polling if streaming is interrupted, cancel active runs, and inspect recent executions with saved agent outputs. Trigger, tool, and output blocks are still visual-only; condition blocks can gate a downstream agent based on a field in the connected source agent's JSON output. The studio can display and resolve backend tool-approval requests for authorized approver keys. Server-side definition saves create immutable versions; browser-local drafts and JSON export remain available. See [frontend/README.md](frontend/README.md) for setup and security notes.
+The visual editor can connect to the FastAPI runtime using a bearer API key, submit AI-agent graph workflows, save and load owner-scoped reusable definitions (including full canvas layout and connections), monitor durable event history and live execution events, fall back to status polling if streaming is interrupted, cancel active runs, and inspect recent executions with saved agent outputs. Trigger, tool, and output blocks are still visual-only; condition blocks can gate a downstream agent based on a field in the connected source agent's JSON output. The studio can display and resolve backend tool-approval requests for authorized approver keys. Agent nodes can select tools exposed by the authenticated runtime's registered and globally permitted tool catalog; tool nodes themselves remain visual-only. Server-side definition saves create immutable versions; browser-local drafts and JSON export remain available. See [frontend/README.md](frontend/README.md) for setup and security notes.
 
 ## Repository layout
 
@@ -136,6 +136,7 @@ Optional request timeout (seconds): `AGENT_PLATFORM_MODEL_TIMEOUT` (default: `60
 
 The API exposes workflow execution endpoints when a `WorkflowExecutionService` is available. The exported `app` calls `create_default_workflow_service()` at startup: when `AGENT_PLATFORM_MODEL` and the required provider settings are configured, workflow routes are enabled; otherwise the app remains in health-only mode and workflow-run requests return HTTP 503. Tests and custom deployments can inject a `WorkflowExecutionService` into `create_app`.
 
+- `GET /tools` lists the authenticated runtime's registered tools that are permitted by its global tool allowlist; handler implementations and internal runtime objects are never returned.
 - `POST /workflows/runs` starts a workflow and returns an execution ID.
 - `GET /workflows/definitions/{name}/versions` lists the authenticated owner’s saved versions of a workflow.
 - `GET /workflows/definitions/{name}/versions/{version}` returns one saved definition; another owner’s version is reported as not found.
