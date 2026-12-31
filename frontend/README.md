@@ -50,4 +50,5 @@ Set `AGENT_PLATFORM_CORS_ORIGINS` to a comma-separated list of exact frontend or
 - The Run workflow action submits AI agent nodes to `POST /workflows/runs`, then consumes the authenticated Server-Sent Events stream at `GET /workflows/runs/{execution_id}/events` and fetches the final execution snapshot.
 - Direct connections between AI agent nodes become graph dependencies.
 - Trigger, tool, condition, and output nodes are currently visual-only; they are not submitted as executable engine steps.
-- The UI displays the latest 100 streamed runtime events and can request cancellation through `DELETE /workflows/runs/{execution_id}`. Approval decisions and API-backed draft persistence are not part of this milestone.
+- The UI displays the latest 100 streamed runtime events and can request cancellation through `DELETE /workflows/runs/{execution_id}`.
+- Recent executions can be refreshed and inspected, including their saved event history and agent outputs. Approval decisions and API-backed draft persistence are not part of this milestone.
