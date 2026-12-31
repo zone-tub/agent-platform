@@ -115,40 +115,85 @@ function Studio(){
    if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Workflow request failed (${response.status})`);
    const executionId=String(payload.execution_id);
    setExecution({id:executionId,status:"queued"});setActiveExecutionId(executionId);notify("Workflow execution started");
-   const streamResponse=await fetch(apiUrl("/workflows/runs/"+encodeURIComponent(executionId)+"/events"),{
-    headers:{Authorization:"Bearer "+apiKey,Accept:"text/event-stream"}
-   });
-   if(!streamResponse.ok)throw new Error(`Could not open execution event stream (${streamResponse.status})`);
-   if(!streamResponse.body)throw new Error("This browser does not support streaming execution events");
-   const reader=streamResponse.body.getReader();
-   const decoder=new TextDecoder();
-   let buffer="";
-   const consumeBlock=(block:string)=>{
-    const data=block.split(/\r?\n/).filter(line=>line.startsWith("data:")).map(line=>line.slice(5).trimStart()).join("\n");
-    if(!data)return;
-    try{
-     const event=JSON.parse(data) as ExecutionEvent;
-     setExecutionEvents(current=>[...current,event].slice(-100));
-     if(event.name==="workflow.started")setExecution(current=>current?{...current,status:"running"}:current);
-     if(event.name==="workflow.completed")setExecution(current=>current?{...current,status:"completed"}:current);
-     if(event.name==="workflow.failed")setExecution(current=>current?{...current,status:"failed"}:current);
-    }catch{/* Ignore malformed event frames and keep the stream alive. */}
+   const executionPath="/workflows/runs/"+encodeURIComponent(executionId);
+   const seenEvents=new Set<string>();
+   const appendEvents=(events:ExecutionEvent[])=>{
+    const fresh=events.filter(event=>{
+     const key=JSON.stringify(event);
+     if(seenEvents.has(key))return false;
+     seenEvents.add(key);return true;
+    });
+    if(fresh.length)setExecutionEvents(current=>[...current,...fresh].slice(-100));
    };
-   while(true){
-    const {value,done}=await reader.read();
-    if(done)break;
-    buffer+=decoder.decode(value,{stream:true});
-    const blocks=buffer.split(/\r?\n\r?\n/);
-    buffer=blocks.pop()??"";
-    for(const block of blocks)consumeBlock(block);
+   const terminalStatuses=new Set(["completed","failed","cancelled","timed_out","interrupted"]);
+   const applySnapshot=(snapshot:{status:string;error?:string})=>{
+    setExecution({id:executionId,status:snapshot.status,error:snapshot.error??undefined});
+   };
+   // Read the durable history first so events emitted between POST and stream
+   // connection are not missed. The SSE endpoint replays history too; dedupe it.
+   try{
+    const historyResponse=await fetch(apiUrl(executionPath+"/events/history"),{
+     headers:{Authorization:"Bearer "+apiKey}
+    });
+    if(historyResponse.ok){
+     const history=await historyResponse.json() as ExecutionEvent[];
+     appendEvents(history);
+    }
+   }catch{/* The stream and status polling remain available if history is unreachable. */}
+   let streamEnded=false;
+   try{
+    const streamResponse=await fetch(apiUrl(executionPath+"/events"),{
+     headers:{Authorization:"Bearer "+apiKey,Accept:"text/event-stream"}
+    });
+    if(!streamResponse.ok)throw new Error(`Event stream returned ${streamResponse.status}`);
+    if(!streamResponse.body)throw new Error("This browser does not support streaming execution events");
+    const reader=streamResponse.body.getReader();
+    const decoder=new TextDecoder();
+    let buffer="";
+    const consumeBlock=(block:string)=>{
+     const data=block.split(/\\r?\\n/).filter(line=>line.startsWith("data:")).map(line=>line.slice(5).trimStart()).join("\\n");
+     if(!data)return;
+     try{
+      const event=JSON.parse(data) as ExecutionEvent;
+      appendEvents([event]);
+      if(event.name==="workflow.started")setExecution(current=>current?{...current,status:"running"}:current);
+      if(event.name==="workflow.completed")setExecution(current=>current?{...current,status:"completed"}:current);
+      if(event.name==="workflow.failed")setExecution(current=>current?{...current,status:"failed"}:current);
+     }catch{/* Ignore malformed frames without terminating the stream. */}
+    };
+    try{
+     while(true){
+      const {value,done}=await reader.read();
+      if(done){streamEnded=true;break;}
+      buffer+=decoder.decode(value,{stream:true});
+      const blocks=buffer.split(/\\r?\\n\\r?\\n/);
+      buffer=blocks.pop()??"";
+      for(const block of blocks)consumeBlock(block);
+     }
+     buffer+=decoder.decode();
+     if(buffer.trim())consumeBlock(buffer);
+    }finally{await reader.cancel().catch(()=>undefined);}
+   }catch{
+    // A transient stream failure must not turn a healthy workflow into a failed UI run.
    }
-   buffer+=decoder.decode();
-   if(buffer.trim())consumeBlock(buffer);
-   const statusResponse=await fetch(apiUrl("/workflows/runs/"+encodeURIComponent(executionId)),{headers:{Authorization:"Bearer "+apiKey}});
-   const statusPayload=await statusResponse.json().catch(()=>({}));
-   if(!statusResponse.ok)throw new Error(typeof statusPayload.detail==="string"?statusPayload.detail:`Could not read final execution status (${statusResponse.status})`);
-   setExecution({id:executionId,status:statusPayload.status,error:statusPayload.error??undefined});
-   notify(statusPayload.status==="completed"?"Workflow completed":`Workflow ${statusPayload.status}`);
+   // SSE is the primary live path. If it disconnects before a terminal event,
+   // poll the durable snapshot until the worker reaches a final state.
+   let snapshotResponse=await fetch(apiUrl(executionPath),{headers:{Authorization:"Bearer "+apiKey}});
+   let snapshot=await snapshotResponse.json().catch(()=>({}));
+   if(!snapshotResponse.ok)throw new Error(typeof snapshot.detail==="string"?snapshot.detail:`Could not read execution status (${snapshotResponse.status})`);
+   applySnapshot(snapshot);
+   for(let attempt=0;!terminalStatuses.has(String(snapshot.status))&&attempt<180;attempt++){
+    await new Promise(resolve=>window.setTimeout(resolve,1000));
+    snapshotResponse=await fetch(apiUrl(executionPath),{headers:{Authorization:"Bearer "+apiKey}});
+    snapshot=await snapshotResponse.json().catch(()=>({}));
+    if(!snapshotResponse.ok)throw new Error(typeof snapshot.detail==="string"?snapshot.detail:`Could not refresh execution status (${snapshotResponse.status})`);
+    applySnapshot(snapshot);
+   }
+   if(!terminalStatuses.has(String(snapshot.status))){
+    notify("Run is still active. Reopen the run to check its status.");
+   }else{
+    notify(snapshot.status==="completed"?"Workflow completed":`Workflow ${snapshot.status}`);
+   }
   }catch(error){notify(error instanceof Error?error.message:"Workflow execution failed");}
   finally{setRunning(false);setActiveExecutionId(null);setCancelling(false);}
  };
