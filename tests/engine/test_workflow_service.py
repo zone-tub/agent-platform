@@ -2267,12 +2267,16 @@ async def test_api_allows_configured_frontend_origin_and_authorization_preflight
 
 
 @pytest.mark.asyncio
-async def test_api_persists_owner_scoped_workflow_definitions_and_versions():
+async def test_api_persists_owner_scoped_workflow_definitions_and_versions(tmp_path):
     from httpx import ASGITransport, AsyncClient
+    from engine.persistence import WorkflowRepository
     from services.api.app import create_app
 
     second_key = "second-test-api-key-that-is-longer-than-32-characters"
-    service = WorkflowExecutionService(RecordingRunner())
+    service = WorkflowExecutionService(
+        RecordingRunner(),
+        repository=WorkflowRepository(f"sqlite:///{tmp_path / 'definition-api.db'}"),
+    )
     app = create_app(
         service,
         api_keys={
