@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { addEdge, Background, BackgroundVariant, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow, type Connection, type NodeProps } from "@xyflow/react";
 import { Activity, Bot, Boxes, Braces, Check, ChevronDown, CircleHelp, Command, Copy, Cpu, Download, GitBranch, Grip, Layers3, LockKeyhole, MoreHorizontal, PanelLeftClose, PanelRightClose, Play, Search, Settings2, ShieldCheck, Sparkles, Workflow, Zap, Save } from "lucide-react";
 import type { NodeKind, WorkflowNode, WorkflowNodeData } from "./types";
@@ -42,6 +42,7 @@ function Studio(){
  const [leftOpen,setLeftOpen]=useState(true); const [rightOpen,setRightOpen]=useState(true);
  const [tab,setTab]=useState<"nodes"|"templates">("nodes");
  const [name,setName]=useState("Research & insight pipeline"); const [saved,setSaved]=useState(true);
+ const loadingSavedDefinition=useRef(false);
  const [connectionOpen,setConnectionOpen]=useState(false);
  const [apiBaseUrl,setApiBaseUrl]=useState(()=>localStorage.getItem("agent-platform-api-url")??"http://127.0.0.1:8000");
  const [apiKey,setApiKey]=useState("");
@@ -69,7 +70,7 @@ function Studio(){
  const selected=nodes.find(n=>n.id===selectedId)??null;
  const filtered=useMemo(()=>palette.filter(p=>(p.title+" "+p.description).toLowerCase().includes(query.toLowerCase())),[query]);
  useEffect(()=>{const raw=localStorage.getItem("agent-platform-workflow");if(raw){try{const draft=JSON.parse(raw) as {nodes:WorkflowNode[];edges:typeof initialEdges;name?:string};if(draft.nodes?.length)setNodes(draft.nodes);if(draft.edges)setEdges(draft.edges);if(draft.name)setName(draft.name);}catch{/* Keep starter draft. */}}},[setNodes,setEdges]);
- useEffect(()=>{setSaved(false);},[nodes,edges,name]);
+ useEffect(()=>{if(loadingSavedDefinition.current){loadingSavedDefinition.current=false;return;}setSaved(false);},[nodes,edges,name]);
  const notify=(message:string)=>{setToast(message);window.setTimeout(()=>setToast(""),2500);};
  const connect=useCallback((connection:Connection)=>setEdges(current=>addEdge({...connection,animated:true,style:{stroke:"#8277ef",strokeWidth:1.8}},current)),[setEdges]);
  const addNode=(kind:NodeKind,position?:{x:number;y:number})=>{const item=palette.find(p=>p.kind===kind)!;const id=kind+"-"+Date.now();const node:WorkflowNode={id,type:"workflow",position:position??{x:320+Math.random()*120,y:220+Math.random()*100},data:{kind,title:kind==="agent"?"New agent":item.title,description:item.description,model:"gpt-4o",prompt:""}};setNodes(current=>[...current,node]);setSelectedId(id);};
@@ -138,6 +139,7 @@ function Studio(){
      id:`edge-${source}-${agent.id}`,source,target:agent.id,animated:true,style:{stroke:"#8277ef",strokeWidth:1.8}
     })));
    }
+   loadingSavedDefinition.current=true;
    setName(payload.name??definitionName);setNodes(nextNodes);setEdges(nextEdges);
    setSelectedId(nextNodes[0]?.id??null);
    localStorage.setItem("agent-platform-workflow",JSON.stringify({name:payload.name??definitionName,nodes:nextNodes,edges:nextEdges}));
