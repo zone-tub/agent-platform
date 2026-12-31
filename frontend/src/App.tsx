@@ -52,9 +52,12 @@ function Studio(){
  type HistoryRun={execution_id:string;workflow_name:string;status:string;task:string;started_at:string;finished_at:string|null};
  type ExecutionResult={agent_id:string;output:unknown};
  type ApprovalRequest={approval_id:string;execution_id:string;agent_id:string;tool_name:string;arguments:Record<string,unknown>;status:string;created_at:string;resolved_at:string|null;decided_by:string|null};
- type SavedDefinition={name:string;version:number;created_at:string;definition:{agents:Array<{id:string;name:string;instructions:string;model?:string;depends_on?:string[]}>;canvas?:{nodes:WorkflowNode[];edges:typeof initialEdges}}};
+ type AvailableTool={name:string;description:string;parameters:Record<string,unknown>;requires_approval:boolean};
+ type SavedDefinition={name:string;version:number;created_at:string;definition:{agents:Array<{id:string;name:string;instructions:string;model?:string;tools?:string[];depends_on?:string[]}>;canvas?:{nodes:WorkflowNode[];edges:typeof initialEdges}}};
  const [savedDefinitions,setSavedDefinitions]=useState<SavedDefinition[]>([]);
  const [definitionsLoading,setDefinitionsLoading]=useState(false);
+ const [availableTools,setAvailableTools]=useState<AvailableTool[]>([]);
+ const [toolsLoading,setToolsLoading]=useState(false);
  const [definitionVersions,setDefinitionVersions]=useState<Record<string,Array<{version:number;created_at:string}>>>({});
  const [versionsLoadingFor,setVersionsLoadingFor]=useState<string|null>(null);
  const [expandedDefinition,setExpandedDefinition]=useState<string|null>(null);
@@ -86,6 +89,17 @@ function Studio(){
  const remove=()=>{setNodes(current=>current.filter(n=>n.id!==selectedId));setEdges(current=>current.filter(e=>e.source!==selectedId&&e.target!==selectedId));setSelectedId(null);};
  const apiUrl=(path:string)=>apiBaseUrl.trim().replace(/\/+$/,"")+path;
 
+ const loadAvailableTools=async()=>{
+  if(!apiKey.trim())return;
+  setToolsLoading(true);
+  try{
+   const response=await fetch(apiUrl("/tools"),{headers:{Authorization:"Bearer "+apiKey}});
+   const payload=await response.json().catch(()=>[]);
+   if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Could not load tool catalog (${response.status})`);
+   setAvailableTools(Array.isArray(payload)?payload:[]);
+  }catch(error){notify(error instanceof Error?error.message:"Could not load tool catalog");}
+  finally{setToolsLoading(false);}
+ };
  const refreshDefinitions=async()=>{
   if(!apiKey.trim())return;
   setDefinitionsLoading(true);
@@ -134,6 +148,7 @@ function Studio(){
     id:node.id,name:node.data.title.trim()||node.id,
     instructions:node.data.prompt?.trim()||node.data.description||"Complete the workflow task.",
     model:node.data.model&&node.data.model!=="custom"?node.data.model:undefined,
+    tools:node.data.tools??[],
     depends_on:[...new Set(dependencies)],
     ...(condition?{condition}:{})
    };
@@ -172,7 +187,7 @@ function Studio(){
    if(!nextNodes.length){
     nextNodes=definition.agents.map((agent,index)=>({
      id:agent.id,type:"workflow",position:{x:100+(index%3)*300,y:120+Math.floor(index/3)*190},
-     data:{kind:"agent",title:agent.name,description:agent.instructions,model:agent.model??"gpt-4o",prompt:agent.instructions}
+     data:{kind:"agent",title:agent.name,description:agent.instructions,model:agent.model??"gpt-4o",prompt:agent.instructions,tools:agent.tools??[]}
     }));
     nextEdges=definition.agents.flatMap(agent=>(agent.depends_on??[]).map(source=>({
      id:`edge-${source}-${agent.id}`,source,target:agent.id,animated:true,style:{stroke:"#8277ef",strokeWidth:1.8}
@@ -253,7 +268,7 @@ function Studio(){
    const response=await fetch(apiUrl("/workflows/runs?limit=1"),{headers:{Authorization:"Bearer "+apiKey}});
    if(!response.ok)throw new Error(response.status===401?"API key was rejected":response.status===503?"API authentication or runtime is not configured":`API returned ${response.status}`);
    localStorage.setItem("agent-platform-api-url",apiBaseUrl.trim().replace(/\/+$/,""));
-   setConnectionStatus("connected");notify("Connected to Agent Platform API");void loadRecentRuns();void refreshDefinitions();
+   setConnectionStatus("connected");notify("Connected to Agent Platform API");void loadRecentRuns();void refreshDefinitions();void loadAvailableTools();
   }catch(error){setConnectionStatus("error");notify(error instanceof Error?error.message:"Could not connect to API");}
  };
  const cancelWorkflow=async()=>{
@@ -390,7 +405,7 @@ function Studio(){
    {rightOpen&&<aside className="right-panel"><div className="inspector-heading"><div><span className="eyebrow">CONFIGURATION</span><h2>Inspector</h2></div><button className="icon-button" onClick={()=>setRightOpen(false)} title="Collapse panel"><PanelRightClose size={16}/></button></div>
     {selected?<div className="inspector-content"><div className="selected-type"><span className={"component-icon "+(palette.find(p=>p.kind===selected.data.kind)?.tone??"violet")}>{(()=>{const Icon=palette.find(p=>p.kind===selected.data.kind)?.icon??Bot;return <Icon size={16}/>;})()}</span><div><strong>{palette.find(p=>p.kind===selected.data.kind)?.title}</strong><small>Node ID · {selected.id}</small></div><span className="ready-badge"><Check size={11}/> Ready</span></div>
      <div className="field-group"><label htmlFor="node-title">DISPLAY NAME</label><input id="node-title" value={selected.data.title} onChange={e=>update({title:e.target.value})}/></div><div className="field-group"><label htmlFor="node-description">DESCRIPTION</label><input id="node-description" value={selected.data.description} onChange={e=>update({description:e.target.value})}/></div>
-     {selected.data.kind==="agent"?<><div className="inspector-divider"/><div className="subsection-title"><div><Cpu size={14}/><strong>Model settings</strong></div><span>AI CONFIG</span></div><div className="field-group"><label htmlFor="model-select">MODEL</label><div className="select-wrap"><select id="model-select" value={selected.data.model??"gpt-4o"} onChange={e=>update({model:e.target.value})}><option value="gpt-4o">GPT-4o</option><option value="gpt-4o-mini">GPT-4o mini</option><option value="gpt-4.1">GPT-4.1</option><option value="custom">Custom provider</option></select><ChevronDown size={14}/></div></div><div className="field-group"><label htmlFor="agent-prompt">SYSTEM INSTRUCTIONS</label><textarea id="agent-prompt" rows={7} value={selected.data.prompt??""} onChange={e=>update({prompt:e.target.value})} placeholder="Describe what this agent should do..."/><span className="field-hint">Give your agent a clear role, objective and output format.</span></div><div className="permission-row"><div><ShieldCheck size={15}/> Tool permissions</div><span className="permission-value">Configure <ChevronDown size={12}/></span></div><div className="permission-row"><div><LockKeyhole size={15}/> Human approval</div><span className="toggle-off">Off</span></div></>:selected.data.kind==="condition"?<><div className="inspector-divider"/><div className="subsection-title"><div><GitBranch size={14}/><strong>Condition rule</strong></div><span>BRANCH</span></div><div className="field-group"><label htmlFor="condition-field-path">SOURCE OUTPUT FIELD</label><input id="condition-field-path" value={selected.data.conditionFieldPath??"approved"} onChange={e=>update({conditionFieldPath:e.target.value})} placeholder="e.g. approved or review.status"/></div><div className="field-group"><label htmlFor="condition-equals">EXPECTED VALUE (JSON OR TEXT)</label><input id="condition-equals" value={selected.data.conditionEquals??"true"} onChange={e=>update({conditionEquals:e.target.value})} placeholder="true, 5, or approved"/></div><div className="node-help"><Sparkles size={15}/><p>Connect one AI agent into this condition, then connect the condition to the agent that should run only when the rule matches.</p></div></>:<div className="node-help"><Sparkles size={15}/><p>Connect this block to other nodes to define how data moves through your workflow.</p></div>}
+     {selected.data.kind==="agent"?<><div className="inspector-divider"/><div className="subsection-title"><div><Cpu size={14}/><strong>Model settings</strong></div><span>AI CONFIG</span></div><div className="field-group"><label htmlFor="model-select">MODEL</label><div className="select-wrap"><select id="model-select" value={selected.data.model??"gpt-4o"} onChange={e=>update({model:e.target.value})}><option value="gpt-4o">GPT-4o</option><option value="gpt-4o-mini">GPT-4o mini</option><option value="gpt-4.1">GPT-4.1</option><option value="custom">Custom provider</option></select><ChevronDown size={14}/></div></div><div className="field-group"><label htmlFor="agent-prompt">SYSTEM INSTRUCTIONS</label><textarea id="agent-prompt" rows={7} value={selected.data.prompt??""} onChange={e=>update({prompt:e.target.value})} placeholder="Describe what this agent should do..."/><span className="field-hint">Give your agent a clear role, objective and output format.</span></div><div className="inspector-divider"/><div className="subsection-title"><div><ShieldCheck size={14}/><strong>Tool access</strong></div><span>ALLOWLIST</span></div><div className="tool-options">{toolsLoading?<span className="field-hint">Loading registered tools…</span>:availableTools.length?availableTools.map(tool=><label className="tool-option" key={tool.name}><input type="checkbox" checked={(selected.data.tools??[]).includes(tool.name)} onChange={event=>update({tools:event.target.checked?[...new Set([...(selected.data.tools??[]),tool.name)]:(selected.data.tools??[]).filter(name=>name!==tool.name)})}/><span><strong>{tool.name}</strong><small>{tool.description}</small></span>{tool.requires_approval&&<em>Approval</em>}</label>):<span className="field-hint">No tools are registered and globally allowed in this runtime.</span>}</div><div className="permission-row"><div><LockKeyhole size={15}/> Human approval</div><span className="toggle-off">Managed by tool policy</span></div></>:selected.data.kind==="condition"?<><div className="inspector-divider"/><div className="subsection-title"><div><GitBranch size={14}/><strong>Condition rule</strong></div><span>BRANCH</span></div><div className="field-group"><label htmlFor="condition-field-path">SOURCE OUTPUT FIELD</label><input id="condition-field-path" value={selected.data.conditionFieldPath??"approved"} onChange={e=>update({conditionFieldPath:e.target.value})} placeholder="e.g. approved or review.status"/></div><div className="field-group"><label htmlFor="condition-equals">EXPECTED VALUE (JSON OR TEXT)</label><input id="condition-equals" value={selected.data.conditionEquals??"true"} onChange={e=>update({conditionEquals:e.target.value})} placeholder="true, 5, or approved"/></div><div className="node-help"><Sparkles size={15}/><p>Connect one AI agent into this condition, then connect the condition to the agent that should run only when the rule matches.</p></div></>:<div className="node-help"><Sparkles size={15}/><p>Connect this block to other nodes to define how data moves through your workflow.</p></div>}
      <div className="inspector-bottom"><button className="delete-node" onClick={remove}>Delete node</button><span>Changes update the draft</span></div>
     </div>:<div className="inspector-empty"><div className="empty-icon"><Command size={20}/></div><strong>Select a node</strong><p>Choose a block on the canvas to inspect and configure its settings.</p></div>}
    </aside>}
@@ -401,7 +416,7 @@ function Studio(){
     <div className="modal-heading"><div><span className="eyebrow">ENGINE CONNECTION</span><h2 id="connection-title">Run workflow</h2></div><button className="icon-button" onClick={()=>setConnectionOpen(false)} disabled={running} aria-label="Close"><span>×</span></button></div>
     <p className="modal-description">Connect to your FastAPI server, then submit the agent nodes on this canvas as a graph workflow.</p>
     <div className="field-group"><label htmlFor="api-url">API BASE URL</label><input id="api-url" value={apiBaseUrl} onChange={event=>{setApiBaseUrl(event.target.value);setConnectionStatus("disconnected");}} placeholder="http://127.0.0.1:8000"/></div>
-    <div className="field-group"><label htmlFor="api-key">BEARER API KEY</label><input id="api-key" type="password" autoComplete="off" value={apiKey} onChange={event=>{setApiKey(event.target.value);setConnectionStatus("disconnected");}} placeholder="Paste your API key"/></div>
+    <div className="field-group"><label htmlFor="api-key">BEARER API KEY</label><input id="api-key" type="password" autoComplete="off" value={apiKey} onChange={event=>{setApiKey(event.target.value);setConnectionStatus("disconnected");setAvailableTools([]);}} placeholder="Paste your API key"/></div>
     <div className="connection-line"><span className={"connection-indicator "+connectionStatus}/>{connectionStatus==="connected"?"API connection verified":connectionStatus==="checking"?"Checking API…":connectionStatus==="error"?"Connection failed":"Not connected"}<button className="secondary-action" disabled={connectionStatus==="checking"||running} onClick={connectApi}>Test connection</button></div>
     <div className="field-group task-field"><label htmlFor="workflow-task">WORKFLOW TASK</label><textarea id="workflow-task" rows={3} value={task} onChange={event=>setTask(event.target.value)} placeholder="What should the agents accomplish?"/></div>
     <div className="integration-note">Only AI agent nodes are submitted. Trigger, tool, condition and output blocks remain visual-only in this integration milestone. Agent-to-agent connections become execution dependencies.</div>
