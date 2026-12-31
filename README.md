@@ -15,7 +15,7 @@ The project provides a Python workflow engine, a FastAPI interface, and an exten
 
 ## Visual workflow studio
 
-A React + TypeScript frontend is available in [frontend/](frontend/). It includes a drag-and-drop workflow canvas, node inspector, local draft saving, and JSON export.
+A React + TypeScript frontend is available in [frontend/](frontend/). It includes a drag-and-drop workflow canvas, node inspector, local draft saving, owner-scoped server-side definition saving/loading with immutable versions, and JSON export.
 
 Run the frontend locally:
 
@@ -25,7 +25,7 @@ npm install
 npm run dev
 ```
 
-The visual editor can connect to the FastAPI runtime using a bearer API key, submit AI-agent graph workflows, monitor durable event history and live execution events, fall back to status polling if streaming is interrupted, cancel active runs, and inspect recent executions with saved agent outputs. Trigger, tool, condition, and output blocks are still visual-only. The studio can display and resolve backend tool-approval requests for authorized approver keys. The API now supports owner-scoped reusable workflow definitions and immutable versions; the frontend still saves its current canvas draft locally until the definition API is integrated into the editor. See [frontend/README.md](frontend/README.md) for setup and security notes.
+The visual editor can connect to the FastAPI runtime using a bearer API key, submit AI-agent graph workflows, save and load owner-scoped reusable definitions (including full canvas layout and connections), monitor durable event history and live execution events, fall back to status polling if streaming is interrupted, cancel active runs, and inspect recent executions with saved agent outputs. Trigger, tool, condition, and output blocks are still visual-only. The studio can display and resolve backend tool-approval requests for authorized approver keys. Server-side definition saves create immutable versions; browser-local drafts and JSON export remain available. See [frontend/README.md](frontend/README.md) for setup and security notes.
 
 ## Repository layout
 

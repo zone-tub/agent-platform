@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { addEdge, Background, BackgroundVariant, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useReactFlow, type Connection, type NodeProps } from "@xyflow/react";
 import { Activity, Bot, Boxes, Braces, Check, ChevronDown, CircleHelp, Command, Copy, Cpu, Download, GitBranch, Grip, Layers3, LockKeyhole, MoreHorizontal, PanelLeftClose, PanelRightClose, Play, Search, Settings2, ShieldCheck, Sparkles, Workflow, Zap, Save } from "lucide-react";
 import type { NodeKind, WorkflowNode, WorkflowNodeData } from "./types";
@@ -42,6 +42,7 @@ function Studio(){
  const [leftOpen,setLeftOpen]=useState(true); const [rightOpen,setRightOpen]=useState(true);
  const [tab,setTab]=useState<"nodes"|"templates">("nodes");
  const [name,setName]=useState("Research & insight pipeline"); const [saved,setSaved]=useState(true);
+ const loadingSavedDefinition=useRef(false);
  const [connectionOpen,setConnectionOpen]=useState(false);
  const [apiBaseUrl,setApiBaseUrl]=useState(()=>localStorage.getItem("agent-platform-api-url")??"http://127.0.0.1:8000");
  const [apiKey,setApiKey]=useState("");
@@ -51,6 +52,9 @@ function Studio(){
  type HistoryRun={execution_id:string;workflow_name:string;status:string;task:string;started_at:string;finished_at:string|null};
  type ExecutionResult={agent_id:string;output:unknown};
  type ApprovalRequest={approval_id:string;execution_id:string;agent_id:string;tool_name:string;arguments:Record<string,unknown>;status:string;created_at:string;resolved_at:string|null;decided_by:string|null};
+ type SavedDefinition={name:string;version:number;created_at:string;definition:{agents:Array<{id:string;name:string;instructions:string;model?:string;depends_on?:string[]}>;canvas?:{nodes:WorkflowNode[];edges:typeof initialEdges}}};
+ const [savedDefinitions,setSavedDefinitions]=useState<SavedDefinition[]>([]);
+ const [definitionsLoading,setDefinitionsLoading]=useState(false);
  const [execution,setExecution]=useState<{id:string;status:string;error?:string;results?:ExecutionResult[];task?:string}|null>(null);
  const [executionEvents,setExecutionEvents]=useState<ExecutionEvent[]>([]);
  const [recentRuns,setRecentRuns]=useState<HistoryRun[]>([]);
@@ -66,7 +70,7 @@ function Studio(){
  const selected=nodes.find(n=>n.id===selectedId)??null;
  const filtered=useMemo(()=>palette.filter(p=>(p.title+" "+p.description).toLowerCase().includes(query.toLowerCase())),[query]);
  useEffect(()=>{const raw=localStorage.getItem("agent-platform-workflow");if(raw){try{const draft=JSON.parse(raw) as {nodes:WorkflowNode[];edges:typeof initialEdges;name?:string};if(draft.nodes?.length)setNodes(draft.nodes);if(draft.edges)setEdges(draft.edges);if(draft.name)setName(draft.name);}catch{/* Keep starter draft. */}}},[setNodes,setEdges]);
- useEffect(()=>{setSaved(false);},[nodes,edges,name]);
+ useEffect(()=>{if(loadingSavedDefinition.current){loadingSavedDefinition.current=false;return;}setSaved(false);},[nodes,edges,name]);
  const notify=(message:string)=>{setToast(message);window.setTimeout(()=>setToast(""),2500);};
  const connect=useCallback((connection:Connection)=>setEdges(current=>addEdge({...connection,animated:true,style:{stroke:"#8277ef",strokeWidth:1.8}},current)),[setEdges]);
  const addNode=(kind:NodeKind,position?:{x:number;y:number})=>{const item=palette.find(p=>p.kind===kind)!;const id=kind+"-"+Date.now();const node:WorkflowNode={id,type:"workflow",position:position??{x:320+Math.random()*120,y:220+Math.random()*100},data:{kind,title:kind==="agent"?"New agent":item.title,description:item.description,model:"gpt-4o",prompt:""}};setNodes(current=>[...current,node]);setSelectedId(id);};
@@ -78,6 +82,71 @@ function Studio(){
  const duplicate=()=>{if(!selected)return;const copy={...selected,id:selected.id+"-copy-"+Date.now(),position:{x:selected.position.x+45,y:selected.position.y+65}};setNodes(current=>[...current,copy]);setSelectedId(copy.id);};
  const remove=()=>{setNodes(current=>current.filter(n=>n.id!==selectedId));setEdges(current=>current.filter(e=>e.source!==selectedId&&e.target!==selectedId));setSelectedId(null);};
  const apiUrl=(path:string)=>apiBaseUrl.trim().replace(/\/+$/,"")+path;
+
+ const refreshDefinitions=async()=>{
+  if(!apiKey.trim())return;
+  setDefinitionsLoading(true);
+  try{
+   const response=await fetch(apiUrl("/workflows/definitions"),{headers:{Authorization:"Bearer "+apiKey}});
+   const payload=await response.json().catch(()=>[]);
+   if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Could not load saved workflows (${response.status})`);
+   setSavedDefinitions(Array.isArray(payload)?payload:[]);
+  }catch(error){notify(error instanceof Error?error.message:"Could not load saved workflows");}
+  finally{setDefinitionsLoading(false);}
+ };
+ const saveDefinitionToApi=async()=>{
+  if(!apiKey.trim()){setConnectionOpen(true);notify("Connect to the API to save a reusable definition");return;}
+  const agentNodes=nodes.filter(node=>node.data.kind==="agent");
+  if(!agentNodes.length){notify("Add at least one AI agent before saving to the API");return;}
+  const agentIds=new Set(agentNodes.map(node=>node.id));
+  const agents=agentNodes.map(node=>({
+   id:node.id,name:node.data.title.trim()||node.id,
+   instructions:node.data.prompt?.trim()||node.data.description||"Complete the workflow task.",
+   model:node.data.model&&node.data.model!=="custom"?node.data.model:undefined,
+   depends_on:edges.filter(edge=>agentIds.has(edge.source)&&edge.target===node.id).map(edge=>edge.source)
+  }));
+  const workflowName=name.trim()||"Untitled workflow";
+  const existing=savedDefinitions.some(item=>item.name===workflowName);
+  const path=existing?"/workflows/definitions/"+encodeURIComponent(workflowName):"/workflows/definitions";
+  try{
+   const response=await fetch(apiUrl(path),{
+    method:existing?"PUT":"POST",
+    headers:{Authorization:"Bearer "+apiKey,"Content-Type":"application/json"},
+    body:JSON.stringify({name:workflowName,mode:"graph",agents,canvas:{nodes,edges}})
+   });
+   const payload=await response.json().catch(()=>({}));
+   if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Could not save workflow (${response.status})`);
+   localStorage.setItem("agent-platform-workflow",JSON.stringify({name,nodes,edges}));
+   setSaved(true);
+   await refreshDefinitions();
+   notify(`Saved ${workflowName} as version ${payload.version}`);
+  }catch(error){notify(error instanceof Error?error.message:"Could not save workflow definition");}
+ };
+ const loadDefinition=async(definitionName:string)=>{
+  try{
+   const response=await fetch(apiUrl("/workflows/definitions/"+encodeURIComponent(definitionName)),{headers:{Authorization:"Bearer "+apiKey}});
+   const payload=await response.json().catch(()=>({}));
+   if(!response.ok)throw new Error(typeof payload.detail==="string"?payload.detail:`Could not load workflow (${response.status})`);
+   const definition=payload.definition as SavedDefinition["definition"];
+   let nextNodes:WorkflowNode[]=definition.canvas?.nodes??[];
+   let nextEdges=definition.canvas?.edges??[];
+   if(!nextNodes.length){
+    nextNodes=definition.agents.map((agent,index)=>({
+     id:agent.id,type:"workflow",position:{x:100+(index%3)*300,y:120+Math.floor(index/3)*190},
+     data:{kind:"agent",title:agent.name,description:agent.instructions,model:agent.model??"gpt-4o",prompt:agent.instructions}
+    }));
+    nextEdges=definition.agents.flatMap(agent=>(agent.depends_on??[]).map(source=>({
+     id:`edge-${source}-${agent.id}`,source,target:agent.id,animated:true,style:{stroke:"#8277ef",strokeWidth:1.8}
+    })));
+   }
+   loadingSavedDefinition.current=true;
+   setName(payload.name??definitionName);setNodes(nextNodes);setEdges(nextEdges);
+   setSelectedId(nextNodes[0]?.id??null);
+   localStorage.setItem("agent-platform-workflow",JSON.stringify({name:payload.name??definitionName,nodes:nextNodes,edges:nextEdges}));
+   setSaved(true);setConnectionOpen(false);
+   notify(`Loaded ${definitionName} · version ${payload.version}`);
+  }catch(error){notify(error instanceof Error?error.message:"Could not load workflow definition");}
+ };
  const loadRecentRuns=async()=>{
   if(!apiKey.trim())return;
   setHistoryLoading(true);
@@ -145,7 +214,7 @@ function Studio(){
    const response=await fetch(apiUrl("/workflows/runs?limit=1"),{headers:{Authorization:"Bearer "+apiKey}});
    if(!response.ok)throw new Error(response.status===401?"API key was rejected":response.status===503?"API authentication or runtime is not configured":`API returned ${response.status}`);
    localStorage.setItem("agent-platform-api-url",apiBaseUrl.trim().replace(/\/+$/,""));
-   setConnectionStatus("connected");notify("Connected to Agent Platform API");void loadRecentRuns();
+   setConnectionStatus("connected");notify("Connected to Agent Platform API");void loadRecentRuns();void refreshDefinitions();
   }catch(error){setConnectionStatus("error");notify(error instanceof Error?error.message:"Could not connect to API");}
  };
  const cancelWorkflow=async()=>{
@@ -294,7 +363,7 @@ function Studio(){
     </div>:<div className="inspector-empty"><div className="empty-icon"><Command size={20}/></div><strong>Select a node</strong><p>Choose a block on the canvas to inspect and configure its settings.</p></div>}
    </aside>}
   </div>
-  <div className="floating-runbar"><div className="runbar-info"><span className="runbar-icon"><Activity size={15}/></span><div><strong>Workflow draft</strong><small>Ready to configure</small></div></div><button className="run-button" disabled={running} onClick={()=>setConnectionOpen(true)}><Play size={14} fill="currentColor"/> {running?"Running…":"Run workflow"}</button><button className="save-button" onClick={save}><Save size={14}/> Save</button><button className="export-button" onClick={exportJson} title="Export workflow JSON"><Download size={15}/></button></div>
+  <div className="floating-runbar"><div className="runbar-info"><span className="runbar-icon"><Activity size={15}/></span><div><strong>Workflow draft</strong><small>Ready to configure</small></div></div><button className="run-button" disabled={running} onClick={()=>setConnectionOpen(true)}><Play size={14} fill="currentColor"/> {running?"Running…":"Run workflow"}</button><button className="save-button" onClick={save}><Save size={14}/> Local save</button><button className="save-button" onClick={saveDefinitionToApi}><Save size={14}/> Save to API</button><button className="export-button" onClick={exportJson} title="Export workflow JSON"><Download size={15}/></button></div>
   {connectionOpen&&<div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget&&!running)setConnectionOpen(false);}}>
    <section className="connection-modal" role="dialog" aria-modal="true" aria-labelledby="connection-title">
     <div className="modal-heading"><div><span className="eyebrow">ENGINE CONNECTION</span><h2 id="connection-title">Run workflow</h2></div><button className="icon-button" onClick={()=>setConnectionOpen(false)} disabled={running} aria-label="Close"><span>×</span></button></div>
@@ -308,6 +377,7 @@ function Studio(){
     {executionEvents.length>0&&<div className="event-feed"><div className="event-feed-heading"><strong>Live execution events</strong><span>{executionEvents.length} received</span></div><div className="event-feed-list">{executionEvents.slice().reverse().map((event,index)=><div className="event-row" key={event.timestamp+event.name+index}><span className="event-marker"/><div><strong>{event.name.replace(/\./g," · ")}</strong><small>{event.agent_id?("Agent: "+event.agent_id):new Date(event.timestamp).toLocaleTimeString()}</small></div></div>)}</div></div>}
     {execution?.results&&execution.results.length>0&&<div className="history-results"><strong>Agent outputs</strong>{execution.results.map(result=><div className="history-result" key={result.agent_id}><span>{result.agent_id}</span><pre>{typeof result.output==="string"?result.output:JSON.stringify(result.output,null,2)}</pre></div>)}</div>}
     <div className="approval-section"><div className="approval-heading"><strong>Human approvals</strong><button className="secondary-action" disabled={approvalsLoading||!execution?.id} onClick={()=>execution&&loadApprovals(execution.id)}>{approvalsLoading?"Loading…":"Refresh"}</button></div>{approvalError?<p className="approval-note">{approvalError}</p>:approvals.length===0?<p className="approval-note">No approval requests for this execution.</p>:<div className="approval-list">{approvals.map(item=><div className="approval-card" key={item.approval_id}><div className="approval-card-top"><div><strong>{item.tool_name}</strong><small>Agent · {item.agent_id}</small></div><span className={"approval-status "+item.status}>{item.status.replace(/_/g," ")}</span></div><pre>{JSON.stringify(item.arguments,null,2)}</pre>{item.status==="pending"&&<div className="approval-actions"><button disabled={decidingApproval!==null} onClick={()=>decideApproval(item.approval_id,false)}>Reject</button><button disabled={decidingApproval!==null} onClick={()=>decideApproval(item.approval_id,true)}>{decidingApproval===item.approval_id?"Submitting…":"Approve"}</button></div>}{item.decided_by&&<small className="approval-decider">Decided by {item.decided_by}</small>}</div>)}</div>}</div>
+    <div className="history-section"><div className="history-heading"><strong>Saved workflow definitions</strong><button className="secondary-action" disabled={definitionsLoading||!apiKey.trim()} onClick={refreshDefinitions}>{definitionsLoading?"Loading…":"Refresh"}</button></div>{savedDefinitions.length===0?<p className="history-empty">No saved definitions loaded. Test the API connection, then refresh.</p>:<div className="history-list">{savedDefinitions.map(item=><button className="history-item" key={item.name} onClick={()=>loadDefinition(item.name)}><span className="history-item-main"><strong>{item.name}</strong><small>Version {item.version}</small></span><span className="history-status completed">Load</span></button>)}</div>}</div>
     <div className="history-section"><div className="history-heading"><strong>Recent executions</strong><button className="secondary-action" disabled={historyLoading||!apiKey.trim()} onClick={loadRecentRuns}>{historyLoading?"Loading…":"Refresh"}</button></div>{recentRuns.length===0?<p className="history-empty">No recent runs loaded. Refresh to view execution history.</p>:<div className="history-list">{recentRuns.map(run=><button className={"history-item"+(execution?.id===run.execution_id?" selected":"")} key={run.execution_id} disabled={running} onClick={()=>viewHistoricalRun(run)}><span className="history-item-main"><strong>{run.workflow_name}</strong><small>{run.task}</small></span><span className={"history-status "+run.status}>{run.status}</span></button>)}</div>}</div>
     <div className="modal-actions">{running&&<button className="cancel-action" disabled={cancelling||!activeExecutionId} onClick={cancelWorkflow}>{cancelling?"Cancelling…":"Cancel run"}</button>}<button className="secondary-action" onClick={()=>setConnectionOpen(false)} disabled={running}>Close</button><button className="run-button" disabled={running||!apiKey.trim()||!task.trim()} onClick={runWorkflow}>{running?"Executing…":"Start execution"} <Play size={13} fill="currentColor"/></button></div>
    </section>
