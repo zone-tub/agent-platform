@@ -52,4 +52,5 @@ Set `AGENT_PLATFORM_CORS_ORIGINS` to a comma-separated list of exact frontend or
 - If the event stream cannot be opened or disconnects, the UI falls back to polling the durable execution snapshot until a terminal state is reached (up to three minutes).
 - Direct connections between AI agent nodes become graph dependencies.
 - Trigger, tool, condition, and output nodes are currently visual-only; they are not submitted as executable engine steps.
-- The UI displays the latest 100 streamed runtime events and can request cancellation through `DELETE /workflows/runs/{execution_id}`. Approval decisions and API-backed draft persistence are not part of this milestone.
+- The UI displays the latest 100 runtime events, can request cancellation, and falls back to status polling if the SSE stream is interrupted.
+- Recent executions can be refreshed and inspected, including saved event history and agent outputs. Approval decisions and API-backed draft persistence are not part of this milestone.
